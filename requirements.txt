@@ -8,11 +8,11 @@ sounddevice==0.5.6
 soundfile==0.14.0
 cffi==2.1.1
 onnxruntime==1.32.0
-sherpa-onnx==2.0.1
-sherpa-onnx-core==2.0.1
+sherpa-onnx==2.0.3
+sherpa-onnx-core==2.0.3
 
 # Translation (Local CPU Optimized)
-ctranslate2==4.9.0
+ctranslate2==4.9.1
 sentencepiece==0.2.3
 
 # Business Dictionary & Tokenization (Apache 2.0)
@@ -30,5 +30,5 @@ PySide6-Essentials==6.12.0
 # Browser View for Screen Sharing & Version Check (127.0.0.1 bound only)
 fastapi==0.165.0
 pydantic-core==2.50.5
-uvicorn==0.54.0
+uvicorn==0.55.0
 packaging==26.4
