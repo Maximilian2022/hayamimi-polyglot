@@ -97,6 +97,8 @@ class BusinessASREngine:
         self.npu_cpu_first: bool = npu_cpu_first
         self.device_status: Dict[str, str] = {}
         self._npu_lock = threading.Lock()
+        self._model_sync_lock = threading.Lock()
+        self._model_sync_gen: int = 0
         self._npu_gen: Dict[str, int] = {"reazon": 0, "parakeet": 0}
         self._npu_err_counts: Dict[str, int] = {"reazon": 0, "parakeet": 0}
 
@@ -149,6 +151,67 @@ class BusinessASREngine:
             print(f"[ASR] Updating active languages: {sorted(list(new_langs))}")
             self.active_languages = new_langs
             self.sync_active_models()
+
+    def _run_async_model_task(self, label: str, task_fn, on_status=None) -> None:
+        """Run heavy model load/unload on a background thread with generation cancellation."""
+        with self._model_sync_lock:
+            self._model_sync_gen += 1
+            gen = self._model_sync_gen
+
+        if on_status:
+            try:
+                on_status(f"モデルを読み込み中 ({label})...")
+            except Exception:
+                pass
+
+        def _work():
+            try:
+                with self._model_sync_lock:
+                    if gen != self._model_sync_gen:
+                        return
+                    task_fn()
+                if on_status and gen == self._model_sync_gen:
+                    try:
+                        on_status("")
+                    except Exception:
+                        pass
+            except Exception as exc:
+                print(f"[ASR:Async] Model update error ({label}): {exc}")
+                if on_status:
+                    try:
+                        on_status(f"モデル読込エラー: {type(exc).__name__}")
+                    except Exception:
+                        pass
+
+        threading.Thread(target=_work, daemon=True, name=f"ASRModelSync-{gen}").start()
+
+    def set_active_languages_async(self, langs: List[str], on_status=None) -> None:
+        """Non-blocking version of set_active_languages for UI responsiveness."""
+        new_langs = set(langs) if langs else {"ja"}
+        if new_langs == self.active_languages:
+            return
+        print(f"[ASR] Scheduling async active languages update: {sorted(list(new_langs))}")
+        self.active_languages = new_langs
+        self._run_async_model_task("言語切替", self.sync_active_models, on_status=on_status)
+
+    def set_high_accuracy_mode_async(self, enabled: bool, on_status=None) -> None:
+        """Non-blocking version of toggling high_accuracy_mode for UI responsiveness."""
+        if self._high_accuracy_mode == enabled:
+            return
+        self._high_accuracy_mode = enabled
+        self._run_async_model_task("高精度モード", self.sync_active_models, on_status=on_status)
+
+    def set_ja_model_async(self, model_name: str, on_done=None, on_status=None) -> None:
+        """Non-blocking version of set_ja_model for UI responsiveness."""
+        def _task():
+            ok = self.set_ja_model(model_name)
+            if on_done:
+                try:
+                    on_done(ok, self.ja_model)
+                except Exception:
+                    pass
+
+        self._run_async_model_task("日本語モデル", _task, on_status=on_status)
 
     def sync_active_models(self) -> None:
         """Load required recognizers and unload unused ones according to active_languages."""
@@ -612,20 +675,68 @@ class BusinessASREngine:
     # --------------------------------------------------------------------------
     # Audio Transcription Pipeline
     # --------------------------------------------------------------------------
+    def _try_preferred_language(
+        self, pcm_16k_mono: np.ndarray, preferred_lang: str
+    ) -> tuple[str, Optional[str]]:
+        """
+        Fast-path probe (P1): try the track's previously confirmed language first.
+        Returns (raw_text, detected_lang) if script verification passes, else ("", None).
+        """
+        if preferred_lang not in self.active_languages:
+            return "", None
+
+        if preferred_lang == "ja" and self._has_japanese_recognizer():
+            cand = self._decode_japanese(pcm_16k_mono)
+            if cand:
+                has_kana = bool(re.search(r"[\u3040-\u309F\u30A0-\u30FF]", cand))
+                cjk_cnt = len(re.findall(r"[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]", cand))
+                latin_cnt = len(re.findall(r"[A-Za-z]", cand))
+                if has_kana or ("zh" not in self.active_languages and cjk_cnt > 0 and cjk_cnt >= latin_cnt):
+                    return cand, "ja"
+        elif preferred_lang == "ko" and self.ko_recognizer:
+            cand = self._decode_slot("ko", "ko_recognizer", pcm_16k_mono, lang_opt="ko")
+            hangul = re.findall(r"[\uAC00-\uD7AF\u1100-\u11FF]", cand)
+            hanzi = re.findall(r"[\u4E00-\u9FFF]", cand)
+            if cand and len(hangul) >= 2 and len(hangul) >= len(hanzi):
+                return cand, "ko"
+        elif preferred_lang == "zh" and self.zh_recognizer:
+            cand = self._decode_slot("zh", "zh_recognizer", pcm_16k_mono)
+            has_hanzi = bool(re.search(r"[\u4E00-\u9FFF]", cand))
+            has_kana = bool(re.search(r"[\u3040-\u309F\u30A0-\u30FF]", cand))
+            if cand and has_hanzi and not has_kana:
+                return cand, "zh"
+        elif preferred_lang in ("en", "fr", "de", "es") and self.parakeet_recognizer:
+            cand = self._decode_slot("parakeet", "parakeet_recognizer", pcm_16k_mono)
+            latin_cnt = len(re.findall(r"[A-Za-z\u00C0-\u024F]", cand))
+            non_latin_cjk = len(re.findall(r"[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]", cand))
+            if cand and latin_cnt >= 2 and latin_cnt >= non_latin_cjk * 2:
+                return cand, preferred_lang
+
+        return "", None
+
     def transcribe_pcm(self, pcm_16k_mono: np.ndarray, hint_lang: Optional[str] = None) -> str:
         """
-        Transcribe a 16kHz float32 mono audio segment.
-        Routing Architecture:
-          - Japanese (ja): ReazonSpeech INT8 Zipformer (Dictionary enabled)
-          - European languages (en, fr, de, es): Parakeet TDT 0.6B v3 INT8
-          - Chinese (zh): Moonshine Streaming Tiny Zh INT8
-          - Korean (ko): Moonshine KO Streaming (if installed) or Nemotron 3.5 ASR Streaming 0.6B
+        Transcribe a 16kHz float32 mono audio segment (backward-compatible wrapper).
+        """
+        text, _lang = self.transcribe_pcm_with_lang(pcm_16k_mono, hint_lang=hint_lang)
+        return text
+
+    def transcribe_pcm_with_lang(
+        self,
+        pcm_16k_mono: np.ndarray,
+        hint_lang: Optional[str] = None,
+        preferred_lang: Optional[str] = None,
+    ) -> tuple[str, Optional[str]]:
+        """
+        Thread-safe transcription returning (normalized_text, detected_lang).
+        Avoids shared-state races across concurrent audio tracks (B3) and supports
+        per-track preferred language fast-path probing (P1).
         """
         if len(pcm_16k_mono) == 0:
-            return ""
+            return "", None
 
         raw_text = ""
-        self.last_detected_lang = None
+        detected_lang: Optional[str] = None
 
         # Ensure mono 1D float32
         if pcm_16k_mono.ndim > 1:
@@ -645,22 +756,28 @@ class BusinessASREngine:
             if effective_hint in ("en", "fr", "de", "es") and self.parakeet_recognizer:
                 raw_text = self._decode_slot("parakeet", "parakeet_recognizer", pcm_16k_mono)
                 if raw_text:
-                    self.last_detected_lang = effective_hint
+                    detected_lang = effective_hint
 
             elif effective_hint == "zh" and self.zh_recognizer:
                 raw_text = self._decode_slot("zh", "zh_recognizer", pcm_16k_mono)
                 if raw_text:
-                    self.last_detected_lang = "zh"
+                    detected_lang = "zh"
 
             elif effective_hint == "ko" and self.ko_recognizer:
                 raw_text = self._decode_slot("ko", "ko_recognizer", pcm_16k_mono, lang_opt="ko")
                 if raw_text:
-                    self.last_detected_lang = "ko"
+                    detected_lang = "ko"
 
             elif effective_hint == "ja" and self._has_japanese_recognizer():
                 raw_text = self._decode_japanese(pcm_16k_mono)
                 if raw_text:
-                    self.last_detected_lang = "ja"
+                    detected_lang = "ja"
+
+        # ----------------------------------------------------------------------
+        # Strategy P1: Per-Track Preferred Language Fast-Path (average ~1 decode)
+        # ----------------------------------------------------------------------
+        if not raw_text and self.high_accuracy_mode and not effective_hint and preferred_lang:
+            raw_text, detected_lang = self._try_preferred_language(pcm_16k_mono, preferred_lang)
 
         # ----------------------------------------------------------------------
         # Strategy B: Automatic Multi-model Routing (Bilingual / Multilingual)
@@ -678,7 +795,7 @@ class BusinessASREngine:
                 kana_chars = re.findall(r"[\u3040-\u309F\u30A0-\u30FF]", ko_text)
                 if ko_text and len(hangul_chars) >= 2 and len(hangul_chars) >= len(hanzi_chars):
                     raw_text = ko_text
-                    self.last_detected_lang = "ko"
+                    detected_lang = "ko"
                 elif self.ko_backend == "nemotron" and ko_text:
                     # Reuse Nemotron's multilingual LID signal to route ja vs zh accurately
                     if kana_chars and "ja" in self.active_languages:
@@ -692,7 +809,7 @@ class BusinessASREngine:
                     zh_text = self._decode_slot("zh", "zh_recognizer", pcm_16k_mono)
                     if zh_text and re.search(r"[\u4E00-\u9FFF]", zh_text):
                         raw_text = zh_text
-                        self.last_detected_lang = "zh"
+                        detected_lang = "zh"
 
                 if not raw_text:
                     t_rz = ""
@@ -702,10 +819,17 @@ class BusinessASREngine:
                     has_kana = bool(re.search(r"[\u3040-\u309F\u30A0-\u30FF]", t_rz))
                     latin_cnt = len(re.findall(r"[A-Za-z]", t_rz))
                     cjk_cnt = len(re.findall(r"[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]", t_rz))
+                    eu_langs = [l for l in ("en", "fr", "de", "es") if l in self.active_languages]
+                    looks_latin_speech = (
+                        bool(eu_langs)
+                        and not has_kana
+                        and latin_cnt >= 6
+                        and latin_cnt > cjk_cnt * 2
+                    )
 
                     if nem_auto_hint == "ja" and t_rz:
                         raw_text = t_rz
-                        self.last_detected_lang = "ja"
+                        detected_lang = "ja"
                     elif t_rz and (has_kana or ("zh" not in self.active_languages and cjk_cnt > 0 and cjk_cnt >= latin_cnt)):
                         # When both ja and zh are active (without Nemotron hint), check Moonshine-zh
                         # if Japanese output is short or ambiguous so Chinese isn't misrouted to ja.
@@ -715,47 +839,55 @@ class BusinessASREngine:
                             zh_has_kana = bool(re.search(r"[\u3040-\u309F\u30A0-\u30FF]", zh_text))
                             if zh_text and not zh_has_kana and zh_hanzi > len(t_rz):
                                 raw_text = zh_text
-                                self.last_detected_lang = "zh"
+                                detected_lang = "zh"
                         if not raw_text:
                             raw_text = t_rz
-                            self.last_detected_lang = "ja"
-                    elif "zh" in self.active_languages and self.zh_recognizer:
+                            detected_lang = "ja"
+                    elif "zh" in self.active_languages and self.zh_recognizer and not looks_latin_speech:
                         zh_text = self._decode_slot("zh", "zh_recognizer", pcm_16k_mono)
                         has_hanzi = bool(re.search(r"[\u4E00-\u9FFF]", zh_text))
                         if zh_text and has_hanzi and not re.search(r"[\u3040-\u309F\u30A0-\u30FF]", zh_text):
                             raw_text = zh_text
-                            self.last_detected_lang = "zh"
+                            detected_lang = "zh"
                         elif t_rz and cjk_cnt > 0 and cjk_cnt >= latin_cnt:
                             raw_text = t_rz
-                            self.last_detected_lang = "ja"
+                            detected_lang = "ja"
 
                     # European languages via Parakeet TDT v3
-                    if not raw_text and any(l in self.active_languages for l in ("en", "fr", "de", "es")) and self.parakeet_recognizer:
+                    if not raw_text and eu_langs and self.parakeet_recognizer:
                         p_text = self._decode_slot("parakeet", "parakeet_recognizer", pcm_16k_mono)
                         if p_text:
                             raw_text = p_text
+                            detected_lang = eu_langs[0]
                         elif t_rz:
                             raw_text = t_rz
+                            detected_lang = "ja"
                     elif not raw_text and t_rz:
                         raw_text = t_rz
-                        self.last_detected_lang = "ja"
+                        detected_lang = "ja"
 
         # ----------------------------------------------------------------------
         # Strategy C: Standard Fallback (Japanese Recognizer)
         # ----------------------------------------------------------------------
         if not raw_text and self._has_japanese_recognizer():
             raw_text = self._decode_japanese(pcm_16k_mono)
+            if raw_text:
+                detected_lang = "ja"
 
         if not raw_text:
-            return ""
+            return "", None
 
-        # Post-decoding dictionary replacement / normalization
+        # Record for legacy inspection while returning thread-safe tuple
+        self.last_detected_lang = detected_lang
+
+        # Post-decoding dictionary replacement / normalization (language-aware B7)
         normalized_text = raw_text
-        for misheard, correct in self.replacement_rules.items():
-            if misheard in normalized_text:
-                normalized_text = normalized_text.replace(misheard, correct)
+        if detected_lang in (None, "ja"):
+            for misheard, correct in self.replacement_rules.items():
+                if misheard in normalized_text:
+                    normalized_text = normalized_text.replace(misheard, correct)
 
         if hasattr(self, "dictionary") and self.dictionary:
-            normalized_text = self.dictionary.apply_replacements(normalized_text)
+            normalized_text = self.dictionary.apply_replacements(normalized_text, lang=detected_lang)
 
-        return normalized_text
+        return normalized_text, detected_lang

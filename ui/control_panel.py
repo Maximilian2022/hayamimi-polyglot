@@ -107,6 +107,8 @@ class ControlPanel(QtWidgets.QWidget):
     ja_model_changed = Signal(str)  # "reazon" | "haas_ja_dialogue"
     update_available = Signal(str)
     status_warning = Signal(str)
+    status_info = Signal(str)
+    update_check_done = Signal(str)  # non-empty info message on manual update check
     device_changed = Signal(str)  # "cpu" | "npu" (takes effect on the next start)
     npu_state_ready = Signal(bool, str)  # (NPU usable, human readable detail)
     npu_info = Signal(str)  # add-on installation progress / result line
@@ -135,6 +137,8 @@ class ControlPanel(QtWidgets.QWidget):
         self.update_app_icon(False)
         self.update_available.connect(self._on_update_available)
         self.status_warning.connect(self._on_status_warning)
+        self.status_info.connect(self._on_status_info)
+        self.update_check_done.connect(self._on_update_check_done)
         self.npu_state_ready.connect(self._on_npu_state_ready)
         self.npu_info.connect(self._on_npu_info)
 
@@ -604,6 +608,12 @@ class ControlPanel(QtWidgets.QWidget):
         self.btn_update.clicked.connect(self.open_updater)
         bottom_layout.addWidget(self.btn_update)
 
+        self.btn_check_update = QtWidgets.QPushButton("🔄 更新確認")
+        self.btn_check_update.setStyleSheet("font-size: 11px; padding: 4px 8px; background-color: #1E293B;")
+        self.btn_check_update.setToolTip("GitHub 上の最新バージョンを手動確認します（起動時は外部通信しません）")
+        self.btn_check_update.clicked.connect(lambda: self.check_for_updates(manual=True))
+        bottom_layout.addWidget(self.btn_check_update)
+
         btn_copy = QtWidgets.QPushButton("📋 議事録コピー")
         btn_copy.clicked.connect(self.copy_transcript)
         bottom_layout.addWidget(btn_copy)
@@ -999,6 +1009,21 @@ class ControlPanel(QtWidgets.QWidget):
         self.lbl_status.setText(f"⚠️ {message}")
         self.lbl_status.setStyleSheet("color: #F59E0B; font-weight: bold; font-size: 11px;")
 
+    def _on_status_info(self, message: str):
+        if message:
+            self.lbl_status.setText(f"⏳ {message}")
+            self.lbl_status.setStyleSheet("color: #38BDF8; font-weight: bold; font-size: 11px;")
+        elif self.is_running:
+            self.lbl_status.setText("● 聞き取り・翻訳中")
+            self.lbl_status.setStyleSheet("color: #10B981; font-weight: bold;")
+        else:
+            self.lbl_status.setText("待機中 (完全オフライン)")
+            self.lbl_status.setStyleSheet("color: #64748B; font-size: 12px;")
+
+    def _on_update_check_done(self, message: str):
+        if message:
+            QtWidgets.QMessageBox.information(self, "更新確認", message)
+
     def on_stealth_toggled(self, checked: bool):
         ok_ov = self.overlay.apply_stealth(checked)
         ok_panel = False
@@ -1068,6 +1093,7 @@ class ControlPanel(QtWidgets.QWidget):
             QtWidgets.QMessageBox.information(self, "Hotwords 適用", "アジェンダから専門用語・キーワードを抽出して反映しました！")
 
     def copy_transcript(self):
+        self._rebuild_meeting_lines()
         if not self.meeting_lines:
             QtWidgets.QMessageBox.information(self, "議事録コピー", "コピーできる会議テキストがありません。")
             return
@@ -1134,11 +1160,18 @@ class ControlPanel(QtWidgets.QWidget):
 
                     if is_newer:
                         self.update_available.emit(remote_ver_str)
+                        if manual:
+                            self.update_check_done.emit(
+                                f"新しいバージョン v{remote_ver_str} が公開されています (現在: v{local_ver_str})。\n"
+                                "右下の更新ボタンまたは GitHub Releases から更新できます。"
+                            )
                     elif manual:
                         print(f"[Update] Already up-to-date: v{local_ver_str}")
+                        self.update_check_done.emit(f"お使いのバージョン (v{local_ver_str}) は最新です。")
             except Exception as e:
                 if manual:
                     print(f"[Update] Check failed (offline or network error): {e}")
+                    self.update_check_done.emit("更新確認に失敗しました（オフラインまたはネットワーク制限下）。")
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -1183,7 +1216,7 @@ class ControlPanel(QtWidgets.QWidget):
         QtWidgets.QApplication.quit()
 
     def append_transcript_line(self, track: str, text: str, translations: Optional[Dict[str, str] | str] = None, item_id: str = ""):
-        """Record transcript entry with support for utterance_id updates."""
+        """Record transcript entry with support for utterance_id updates (rebuilt lazily on copy)."""
         trans_dict = translations if isinstance(translations, dict) else ({"trans": translations} if translations else {})
         uid = item_id or f"entry_{len(self._meeting_entries)}"
         self._meeting_entries[uid] = {
@@ -1191,13 +1224,11 @@ class ControlPanel(QtWidgets.QWidget):
             "text": text,
             "translations": dict(trans_dict),
         }
-        self._rebuild_meeting_lines()
 
     def update_transcript_translation(self, item_id: str, translations: Dict[str, str]):
         """Update translation strictly for the matching utterance ID."""
         if item_id and item_id in self._meeting_entries:
             self._meeting_entries[item_id]["translations"].update(translations)
-            self._rebuild_meeting_lines()
 
     def _rebuild_meeting_lines(self):
         lines = []

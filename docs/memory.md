@@ -47,7 +47,7 @@ hayamimi-polyglot/
 ├── setup.sh                # macOS 向けセットアップランチャー (LF)
 ├── start.bat / start.sh    # 起動ランチャー
 ├── test_polyglot_suite.py  # 総合検証テストスイート (全8テスト)
-└── version.txt             # セマンティックバージョニング (1.0.5)
+└── version.txt             # セマンティックバージョニング (1.0.6)
 ```
 
 ---
@@ -110,6 +110,19 @@ hayamimi-polyglot/
   - ポート 8844 が使用中の場合は `8845〜8854` の空きポートへ自動フォールバック。
   - 起動ごとに `secrets.token_urlsafe(24)` でワンタイムトークンを生成し、`/view?token=...` で HttpOnly Cookie を発行して `/view` および `/events` を保護。
   - `clear_history()` により、コントロールパネルでの履歴クリア・会議停止時に Web サーバー内のメモリ履歴およびブラウザ画面の DOM も即時クリア。
+  - SSE 配信は `_offer_queue` により `QueueFull` 例外を抑止し、ブラウザ DOM カードも最新 100 件を上限に整理。
+
+### ⑭ リアルタイム推論パイプライン品質・性能改善 (`Report.md` 対応, 2026-12-13)
+- **スレッドセーフ言語解決 & 直前言語優先 (`B1`, `B3`, `P1`)**:
+  - `BusinessASREngine.transcribe_pcm_with_lang()` が `(text, lang)` のタプルを返し、`SessionWorker._detect_src_lang` は選択中言語のみを候補として固有文字＋機能語スコアで判定（`é` 等による西→仏誤爆・トラック間 `last_detected_lang` 競合を根絶）。
+  - トラック別直前確定言語 (`_track_last_lang`) を優先プローブし、文字種確認を通れば 1 回の推論で確定させて CPU 負荷を削減。
+- **Moonshine byte-fallback & 言語別辞書・Sudachi 最適化 (`B2`, `B7`, `P4`)**:
+  - `MoonshineStreamingRecognizer._decode_ids` で `<0xHH>` バイト列を UTF-8 復元（希少漢字欠落解消）。
+  - 辞書後処理を言語別に制御し（和文静的置換・Sudachi 形態素解析は `ja` かつホットワード登録時のみ）、非日本語誤爆と不要ロックを排除。
+- **非同期モデル切替・有界段階翻訳・音声コールバック分離 (`B4`, `B5`, `B6`, `B8`, `B9`, `B10`, `B11`, `P2`, `P6`)**:
+  - UI 操作時の言語・モデル切替を世代管理付きバックグラウンドスレッド化。
+  - `LocalTranslator` を有界キュー（上限 4）・世代キャンセル化＋FuguMT 先行返却化。
+  - マイク PortAudio コールバックを `SimpleQueue.put` のみに分離し、長尺発話の 8 秒分割は 6〜8 秒窓内の最小エネルギー点で実施。`asr.threads` / `asr.vad_threshold` 設定読込と手動更新確認ボタン（起動時通信なし）を接続。
 
 ### ⑨ 外部通信ゼロ（完全オフライン推論）の機械的自動検証 (Network Isolation Guard)
 - **課題**: 「完全オフライン・外部通信ゼロ」と謳うだけでなく、第三者や情シス部門に対して機械的・客観的にそれを証明・保証する必要がある。

@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import onnxruntime as ort
@@ -71,7 +71,9 @@ class MoonshineStreamingRecognizer:
             raise FileNotFoundError(f"Incomplete Moonshine config/tokenizer in {self.model_dir}")
 
         self.cfg: dict = json.loads(cfg_path.read_text(encoding="utf-8"))
-        self.id2tok: Dict[int, str] = self._load_vocab(tok_path)
+        bos_id = int(self.cfg.get("bos_id", 1))
+        eos_id = int(self.cfg.get("eos_id", 2))
+        self.id2tok, self.special_ids = self._load_vocab(tok_path, bos_id=bos_id, eos_id=eos_id)
 
         frontend = _pick_onnx(self.model_dir, "frontend")
         encoder = _pick_onnx(self.model_dir, "encoder")
@@ -115,7 +117,19 @@ class MoonshineStreamingRecognizer:
         )
 
     @staticmethod
-    def _load_vocab(tok_path: Path) -> Dict[int, str]:
+    def _parse_byte_token(tok: str) -> Optional[int]:
+        """Parse a SentencePiece/BPE byte-fallback token such as '<0xE9>' into an integer byte."""
+        if len(tok) == 6 and tok.startswith("<0x") and tok.endswith(">"):
+            try:
+                return int(tok[3:5], 16)
+            except ValueError:
+                return None
+        return None
+
+    @staticmethod
+    def _load_vocab(
+        tok_path: Path, bos_id: int = 1, eos_id: int = 2
+    ) -> Tuple[Dict[int, str], Set[int]]:
         tok_data = json.loads(tok_path.read_text(encoding="utf-8"))
         vocab = tok_data["model"]["vocab"]
         if isinstance(vocab, dict):
@@ -125,9 +139,14 @@ class MoonshineStreamingRecognizer:
                 i: str(item[0] if isinstance(item, list) else item)
                 for i, item in enumerate(vocab)
             }
+        special_ids: Set[int] = {bos_id, eos_id}
         for added in tok_data.get("added_tokens", []):
-            id2tok[int(added["id"])] = str(added["content"])
-        return id2tok
+            tid = int(added["id"])
+            content = str(added["content"])
+            id2tok[tid] = content
+            if MoonshineStreamingRecognizer._parse_byte_token(content) is None:
+                special_ids.add(tid)
+        return id2tok, special_ids
 
     def create_stream(self) -> _MoonshineStream:
         return _MoonshineStream()
@@ -209,13 +228,27 @@ class MoonshineStreamingRecognizer:
 
     def _decode_ids(self, ids: List[int]) -> str:
         toks: List[str] = []
-        bos_id = int(self.cfg.get("bos_id", 1))
-        eos_id = int(self.cfg.get("eos_id", 2))
+        byte_buf = bytearray()
+        special_ids = getattr(self, "special_ids", {1, 2})
+
+        def _flush_bytes() -> None:
+            if byte_buf:
+                toks.append(byte_buf.decode("utf-8", errors="replace"))
+                byte_buf.clear()
+
         for tid in ids:
-            if tid in (bos_id, eos_id):
+            if tid in special_ids:
+                _flush_bytes()
                 continue
             s = self.id2tok.get(tid, "")
-            if s.startswith("<") and s.endswith(">"):
+            if not s:
                 continue
+            b_val = self._parse_byte_token(s)
+            if b_val is not None:
+                byte_buf.append(b_val)
+                continue
+            _flush_bytes()
             toks.append(s)
+
+        _flush_bytes()
         return "".join(toks).replace("\u2581", " ").replace("Ġ", " ").strip()

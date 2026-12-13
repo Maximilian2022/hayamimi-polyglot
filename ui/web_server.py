@@ -59,6 +59,14 @@ app = FastAPI(
 )
 
 
+def _offer_queue(q: asyncio.Queue, message: str) -> None:
+    """Enqueue an SSE message without raising QueueFull inside the event loop (B11)."""
+    try:
+        q.put_nowait(message)
+    except asyncio.QueueFull:
+        pass
+
+
 def broadcast_event(event_type: str, data: dict) -> None:
     """Thread-safe broadcast to all active SSE browser connections."""
     with _lock:
@@ -83,9 +91,9 @@ def broadcast_event(event_type: str, data: dict) -> None:
     for q in subscribers_snapshot:
         try:
             if _loop and _loop.is_running():
-                _loop.call_soon_threadsafe(q.put_nowait, message)
+                _loop.call_soon_threadsafe(_offer_queue, q, message)
             else:
-                q.put_nowait(message)
+                _offer_queue(q, message)
         except Exception:
             pass
 
@@ -100,9 +108,9 @@ def clear_history() -> None:
     for q in subscribers_snapshot:
         try:
             if _loop and _loop.is_running():
-                _loop.call_soon_threadsafe(q.put_nowait, clear_msg)
+                _loop.call_soon_threadsafe(_offer_queue, q, clear_msg)
             else:
-                q.put_nowait(clear_msg)
+                _offer_queue(q, clear_msg)
         except Exception:
             pass
 
@@ -429,10 +437,15 @@ async def browser_view(request: Request):
       `;
 
       feed.appendChild(card);
+      // Trim old DOM cards beyond 100 entries (matches server history cap, P6)
+      while (feed.querySelectorAll('.card:not(#emptyNotice)').length > 100) {{
+        const oldest = feed.querySelector('.card:not(#emptyNotice)');
+        if (!oldest) break;
+        oldest.remove();
+      }}
       if (data.translations) {{
         updateTranslation(data);
       }}
-      rebuildAllLines();
       window.scrollTo({{ top: document.body.scrollHeight, behavior: 'smooth' }});
     }}
 
@@ -445,9 +458,11 @@ async def browser_view(request: Request):
       const container = card.querySelector('.trans-container');
       if (!container) return;
 
+      card._translations = card._translations || {{}};
       let transHtml = '';
       if (data.translations && typeof data.translations === 'object') {{
-        for (const [lang, transText] of Object.entries(data.translations)) {{
+        Object.assign(card._translations, data.translations);
+        for (const [lang, transText] of Object.entries(card._translations)) {{
           if (transText) {{
             transHtml += `<div class="translation">↳ <b style="color:#38BDF8;">[${{escapeHtml(lang.toUpperCase())}}]</b> ${{escapeHtml(transText)}}</div>`;
           }}
@@ -456,7 +471,6 @@ async def browser_view(request: Request):
         transHtml = `<div class="translation">↳ ${{escapeHtml(data.translation)}}</div>`;
       }}
       container.innerHTML = transHtml;
-      rebuildAllLines();
       window.scrollTo({{ top: document.body.scrollHeight, behavior: 'smooth' }});
     }}
 

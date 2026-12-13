@@ -80,6 +80,7 @@ class SessionWorker(QtCore.QObject):
 
         self.selected_languages: List[str] = ["ja", "en"]
         self._session_id: int = 0
+        self._track_last_lang: Dict[str, Optional[str]] = {"self": None, "remote": None}
 
         # Per-track audio buffers & VAD state
         self._buffers: Dict[str, List[np.ndarray]] = {"self": [], "remote": []}
@@ -146,6 +147,7 @@ class SessionWorker(QtCore.QObject):
         """Reset internal buffers, increment session generation, and purge pending queues."""
         with self._lock:
             self._session_id += 1
+            self._track_last_lang = {"self": None, "remote": None}
             self._buffers = {"self": [], "remote": []}
             self._silence_frames = {"self": 0, "remote": 0}
             self._speech_frames = {"self": 0, "remote": 0}
@@ -155,6 +157,12 @@ class SessionWorker(QtCore.QObject):
             for v in self.vads.values():
                 if v is not None:
                     v.reset()
+
+        if self.translator is not None and hasattr(self.translator, "cancel_pending"):
+            try:
+                self.translator.cancel_pending()
+            except Exception:
+                pass
 
         for q in self._queues.values():
             while True:
@@ -179,13 +187,17 @@ class SessionWorker(QtCore.QObject):
         self.selected_languages = langs[:5] if langs else ["ja"]
         self.asr_engine.set_active_languages(self.selected_languages)
 
-    def _detect_src_lang(self, track: str, text: str) -> str:
+    def _detect_src_lang(self, track: str, text: str, asr_lang: Optional[str] = None) -> str:
         """
-        Detect source language from text characters and script heuristics.
+        Detect source language from text script, language-specific characters, and
+        scored function words constrained to the active selected languages (B1/B3).
         """
+        selected = list(self.selected_languages) if self.selected_languages else ["ja"]
+        selected_set = set(selected)
+
         cleaned = re.sub(r"[\s\d\W_]+", "", text)
         if not cleaned:
-            return self.selected_languages[0] if self.selected_languages else "ja"
+            return selected[0]
 
         # 1. Japanese Kana check (hiragana / katakana) -> Japanese
         if re.search(r"[\u3040-\u309F\u30A0-\u30FF]", text):
@@ -201,45 +213,59 @@ class SessionWorker(QtCore.QObject):
 
         # 3. Latin alphabet dominant (English, French, German, Spanish)
         if latin_chars > 0 and (total_alpha == 0 or (latin_chars / max(1, total_alpha)) >= 0.5):
-            # German unique characters or common function words
-            if re.search(r"[äöüÄÖÜß]", text) or (
-                "de" in self.selected_languages
-                and re.search(r"\b(und|der|die|das|ist|nicht|mit|auf|für|eine|einem|wir|sie|ich)\b", text, re.IGNORECASE)
-            ):
-                return "de"
-            # French unique characters or common function words
-            if re.search(r"[çœæÇŒÆùûüÿàâéèêëïîô]", text) or (
-                "fr" in self.selected_languages
-                and re.search(r"\b(le|la|les|des|une|est|et|pour|dans|qui|que|pas|plus|nous|vous)\b", text, re.IGNORECASE)
-            ):
-                return "fr"
-            # Spanish unique characters or common function words
-            if re.search(r"[ñÑ¿¡áéíóúÁÉÍÓÚ]", text) or (
-                "es" in self.selected_languages
-                and re.search(r"\b(el|la|los|las|una|es|por|para|que|con|del|está|son|como|pero)\b", text, re.IGNORECASE)
-            ):
-                return "es"
-
-            if "en" in self.selected_languages or not any(l in ("fr", "de", "es") for l in self.selected_languages):
+            eu_selected = [l for l in selected if l in ("en", "fr", "de", "es")]
+            if not eu_selected:
                 return "en"
-            for l in self.selected_languages:
-                if l in ("en", "fr", "de", "es"):
-                    return l
-            return "en"
+            if len(eu_selected) == 1:
+                return eu_selected[0]
+
+            scores: Dict[str, int] = {l: 0 for l in eu_selected}
+            # Distinctive characters (excluding shared marks such as acute 'é' / 'á')
+            if "es" in scores and re.search(r"[ñÑ¿¡]", text):
+                scores["es"] += 3
+            if "de" in scores and re.search(r"[ßäöÄÖ]", text):
+                scores["de"] += 3
+            if "fr" in scores and re.search(r"[çœæÇŒÆèêëîôûùàâ]", text):
+                scores["fr"] += 3
+
+            # Function-word scoring across selected European languages
+            fw_patterns = {
+                "en": r"\b(the|and|is|are|was|were|we|will|if|you|that|this|for|with|have|has|to|of|in|my|our|not|let|it|on|be|can|do)\b",
+                "de": r"\b(und|der|die|das|ist|nicht|mit|auf|für|eine|einem|einen|wir|sie|ich|zu|den|dem|es|sind|haben|werden|wie|ihnen)\b",
+                "fr": r"\b(le|la|les|des|une|est|et|pour|dans|qui|que|pas|plus|nous|vous|je|tu|il|elle|ce|sur|avec|aux|au|monde|tout)\b",
+                "es": r"\b(el|la|los|las|una|unos|unas|es|por|para|que|con|del|está|están|son|como|pero|muy|también|después|yo|nosotros|hoy|mañana|reunión|propuesta|cliente|qué|tal|tu|país|ti)\b",
+            }
+            for lang_code, pat in fw_patterns.items():
+                if lang_code in scores:
+                    scores[lang_code] += len(re.findall(pat, text, re.IGNORECASE))
+
+            best_score = max(scores.values())
+            if best_score > 0:
+                # Prefer "en" on ties if English is active; otherwise preserve user selection order
+                if "en" in scores and scores["en"] == best_score:
+                    return "en"
+                for l in eu_selected:
+                    if scores[l] == best_score:
+                        return l
+
+            if "en" in scores:
+                return "en"
+            return eu_selected[0]
 
         # 4. CJK Ideographs without Kana (Chinese vs Japanese Kanji-only)
         if hanzi_chars > 0:
-            if getattr(self.asr_engine, "last_detected_lang", None) in ("zh", "ja"):
-                det = self.asr_engine.last_detected_lang
-                if det in self.selected_languages:
-                    return det
-            if "zh" in self.selected_languages:
+            det = asr_lang if asr_lang is not None else getattr(self.asr_engine, "last_detected_lang", None)
+            if det in ("zh", "ja") and det in selected_set:
+                return det
+            if "zh" in selected_set and "ja" not in selected_set:
                 return "zh"
+            if "ja" in selected_set and "zh" not in selected_set:
+                return "ja"
             if re.search(r"[的了是我你他在有这那们会说要为和与不个对项进汇报国学体发经]", text):
-                return "zh"
-            return "ja" if "ja" in self.selected_languages else "zh"
+                return "zh" if "zh" in selected_set else selected[0]
+            return "ja" if "ja" in selected_set else selected[0]
 
-        return self.selected_languages[0] if self.selected_languages else "ja"
+        return selected[0]
 
     def on_audio_chunk(self, track: str, pcm_512: np.ndarray):
         """Called by DualTrackCapture for every 512-sample (32ms) audio block."""
@@ -279,15 +305,27 @@ class SessionWorker(QtCore.QObject):
                 self._speech_frames[track] = 0
                 preroll.clear()
 
-            # Split continuous monologues at ~8 seconds (250 frames) for responsive subtitles
+            # Split continuous monologues between ~6s and ~8s at the quietest frame (B8)
             elif len(buf) >= 250:
-                if self._speech_frames[track] >= 4:
-                    segment = np.concatenate(buf).astype(np.float32)
+                search_start = max(1, len(buf) - 63)  # ~6.0s..8.0s window
+                cut_idx = len(buf)
+                best_energy = float("inf")
+                for idx in range(search_start, len(buf)):
+                    frame = buf[idx]
+                    e = float(np.mean(frame * frame))
+                    if e < best_energy:
+                        best_energy = e
+                        cut_idx = idx
+                # Split right after the lowest-energy frame when not at the very end
+                split_pos = cut_idx + 1 if cut_idx < len(buf) - 1 else len(buf)
+                if self._speech_frames[track] >= 4 and split_pos > 0:
+                    segment = np.concatenate(buf[:split_pos]).astype(np.float32)
                     utterance_id = uuid.uuid4().hex[:8]
                     self._enqueue_segment(track, utterance_id, segment)
-                self._buffers[track] = list(buf[-6:])
+                tail = list(buf[split_pos:]) if split_pos < len(buf) else []
+                self._buffers[track] = tail
                 self._silence_frames[track] = 0
-                self._speech_frames[track] = 2
+                self._speech_frames[track] = min(4, len(tail))
 
     def _process_segment(
         self,
@@ -305,15 +343,26 @@ class SessionWorker(QtCore.QObject):
         # Apply 4-stage Audio DSP chain (Noise Gate -> Mid-Range EQ -> De-Esser -> AGC Compressor)
         processed_segment = self.dsp.process(segment)
 
-        # Let BusinessASREngine automatically route across active meeting languages
-        text = self.asr_engine.transcribe_pcm(processed_segment, hint_lang=None)
+        # Let BusinessASREngine prioritize this track's previous language (P1) & avoid races (B3)
+        pref_lang = self._track_last_lang.get(track)
+        if hasattr(self.asr_engine, "transcribe_pcm_with_lang"):
+            text, asr_lang = self.asr_engine.transcribe_pcm_with_lang(
+                processed_segment,
+                hint_lang=None,
+                preferred_lang=pref_lang,
+            )
+        else:
+            text = self.asr_engine.transcribe_pcm(processed_segment, hint_lang=None)
+            asr_lang = getattr(self.asr_engine, "last_detected_lang", None)
+
         if not text or not text.strip():
             return
 
         if seg_session_id is not None and seg_session_id != self._session_id:
             return
 
-        src_lang = self._detect_src_lang(track, text)
+        src_lang = self._detect_src_lang(track, text, asr_lang=asr_lang)
+        self._track_last_lang[track] = src_lang
         print(f"[ASR:{track}] Speech recognized ({dur:.2f}s, {len(text)} chars, src_lang='{src_lang}')")
 
         self.subtitle_ready.emit(track, text, {}, utterance_id)
@@ -346,14 +395,16 @@ def find_models_dir() -> Path:
     return _HERE / "models"
 
 
-def _read_initial_config() -> tuple[List[str], bool, str]:
-    """Read initial languages, high_accuracy_mode, and ja_model from config before loading heavy ASR models."""
+def _read_initial_config() -> tuple[List[str], bool, str, int, float]:
+    """Read initial languages, ASR tuning, and ja_model from config before loading heavy models."""
     cfg_path = _HERE / "config.json"
     if not cfg_path.is_file():
         cfg_path = _HERE / "config.default.json"
     langs = ["ja", "en"]
     high_acc = True
     ja_model = "reazon"
+    threads = 2
+    vad_threshold = 0.45
     if cfg_path.is_file():
         try:
             with open(cfg_path, "r", encoding="utf-8") as f:
@@ -366,9 +417,11 @@ def _read_initial_config() -> tuple[List[str], bool, str]:
             ja_val = str(asr_data.get("ja_model", "reazon"))
             if ja_val in ("reazon", "haas_ja_dialogue"):
                 ja_model = ja_val
+            threads = max(1, min(8, int(asr_data.get("threads", 2))))
+            vad_threshold = max(0.10, min(0.90, float(asr_data.get("vad_threshold", 0.45))))
         except Exception:
             pass
-    return langs, high_acc, ja_model
+    return langs, high_acc, ja_model, threads, vad_threshold
 
 
 def _read_device_config() -> str:
@@ -439,7 +492,7 @@ def main():
     models_dir = find_models_dir()
     print(f"[Init] Using Models Directory: {models_dir}")
 
-    initial_langs, initial_high_acc, initial_ja_model = _read_initial_config()
+    initial_langs, initial_high_acc, initial_ja_model, initial_threads, initial_vad_threshold = _read_initial_config()
     device = _read_device_config()
 
     # Optional NPU add-on: extract anything dropped into addons/ (background, never blocks CPU mode).
@@ -465,14 +518,15 @@ def main():
     vad_remote: Optional[SileroVAD] = None
     try:
         print("[Init] Loading VAD engines (isolated instances for self & remote tracks)...")
-        vad_self = SileroVAD(models_dir=models_dir)
-        vad_remote = SileroVAD(models_dir=models_dir)
+        vad_self = SileroVAD(models_dir=models_dir, threshold=initial_vad_threshold)
+        vad_remote = SileroVAD(models_dir=models_dir, threshold=initial_vad_threshold)
     except Exception as exc:
         print(f"[Init] Warning: Silero VAD model could not be loaded: {exc}")
 
     print("[Init] Loading ASR engine...")
     asr_engine = BusinessASREngine(
         models_dir=models_dir,
+        threads=initial_threads,
         initial_languages=initial_langs,
         high_accuracy_mode=initial_high_acc,
         dictionary=dictionary,
@@ -520,9 +574,15 @@ def main():
 
     worker.set_selected_languages(panel.get_selected_languages())
 
+    def _emit_model_status(msg: str) -> None:
+        if hasattr(panel, "status_info"):
+            panel.status_info.emit(msg)
+
     def on_config_changed(cfg: dict):
         if "languages" in cfg:
-            worker.set_selected_languages(cfg["languages"])
+            langs = cfg["languages"][:5] if cfg["languages"] else ["ja"]
+            worker.selected_languages = langs
+            asr_engine.set_active_languages_async(langs, on_status=_emit_model_status)
 
     panel.config_changed.connect(on_config_changed)
 
@@ -538,17 +598,19 @@ def main():
     worker.translations_ready.connect(on_translations_ready)
 
     def on_high_acc_changed(enabled: bool):
-        asr_engine.high_accuracy_mode = enabled
-        print(f"[ASR] High Accuracy Mode set to: {enabled}")
+        asr_engine.set_high_accuracy_mode_async(enabled, on_status=_emit_model_status)
+        print(f"[ASR] High Accuracy Mode scheduled: {enabled}")
 
     panel.high_accuracy_toggled.connect(on_high_acc_changed)
 
     def on_ja_model_changed(ja_model: str):
-        ok = asr_engine.set_ja_model(ja_model)
-        if not ok and ja_model == "haas_ja_dialogue":
-            panel.status_warning.emit("Haas-ja 対話モデルを読み込めませんでした。ReazonSpeech で継続します。")
-        else:
-            print(f"[ASR] Japanese model switched to: {asr_engine.ja_model}")
+        def _after_ja_load(ok: bool, active_model: str):
+            if not ok and ja_model == "haas_ja_dialogue":
+                panel.status_warning.emit("Haas-ja 対話モデルを読み込めませんでした。ReazonSpeech で継続します。")
+            else:
+                print(f"[ASR] Japanese model switched to: {active_model}")
+
+        asr_engine.set_ja_model_async(ja_model, on_done=_after_ja_load, on_status=_emit_model_status)
 
     panel.ja_model_changed.connect(on_ja_model_changed)
 

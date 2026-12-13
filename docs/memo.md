@@ -62,3 +62,8 @@
 - [x] `core/asr_engine.py`, `main.py`, `ui/control_panel.py`, `config.default.json` に `ja_model` 動的切替（`reazon` / `haas_ja_dialogue`）と未導入時案内を実装
 - [x] `installer_gui.py`, `setup.ps1` (純粋 7-bit ASCII 維持), `setup.sh` (LF 維持), `Third_Party_Notices.md`, `test_polyglot_suite.py` を更新
 - [x] GitHub Release (`v1.0.5`) への `hayamimi-polyglot-ja-haas-dialogue-v1.0-onnx.zip` 配布および `main` へのプッシュ・リリース実施
+
+## `docs/Report/Report.md` 指摘事項の選定と一括改修 (2026-12-13)
+- [x] **Accuracy / Bugfixes**: B1 (西→仏誤判定/機能語スコア), B2 (Moonshine `<0xHH>` byte-fallback UTF-8復元), B3 (`transcribe_pcm_with_lang` で競合排除), B7 + P4 (辞書言語別化とホットワード空時Sudachiスキップ), B14 (Parakeet言語返却 & Translatorロードエラーログ)
+- [x] **Performance / Stability**: P1 (トラック別直前言語優先 & Latin時Moonshineスキップ), B5 + P2 (有界世代キュー & FuguMT先行段階返却), B4 (モデル切替非同期化), B6 (マイクコールバック `SimpleQueue` 分離), B8 (6〜8s低エネルギー点分割), B9 (`asr.threads` / `asr.vad_threshold` 読込), B10 (手動更新確認ボタン), B11 + P6 (SSE `_offer_queue` & DOM100件上限・コピー時組み立て)
+- [ ] 見送り（5件）: B12 (`eval_npu.py`), B13 (フォールバックリサンプラー), P3 (Nemotron パディング短縮), P5 (NPU ロック細分化), B14一部 (`static_terms`/`generate_hotwords_file`削除)

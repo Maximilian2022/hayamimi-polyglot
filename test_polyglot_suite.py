@@ -168,6 +168,12 @@ def test_dictionary_and_hotwords():
     bdict.clear_instant_hotwords()
     assert len(bdict.instant_hotwords) == 0, "Instant hotwords should be cleared"
 
+    # B7: Language-aware filtering (non-Japanese texts must not get Japanese/acronym replacements)
+    assert bdict.apply_replacements("an old rag and roe", lang="en") == "an old rag and roe"
+    assert bdict.apply_replacements("项目进展情况", lang="zh") == "项目进展情况"
+    # P4: Without active hotwords, Phase 3 morphological parse is skipped while Phase 1 ASCII works
+    assert "KPI" in bdict.apply_replacements("今回のkpiを確認します", lang="ja")
+
     # Test extension catalog
     catalog = bdict.get_extension_catalog()
     assert len(catalog) >= 4, f"Expected at least 4 extension dicts in catalog, got {len(catalog)}"
@@ -263,6 +269,16 @@ def test_7_languages_asr():
             text = asr.transcribe_pcm(audio.astype(np.float32), hint_lang=lang)
             print(f"  -> [{lang.upper()}] ({expected_model}): {text}")
             assert len(text) > 0, f"ASR transcription failed for {lang}"
+
+        # B2: Verify Moonshine byte-fallback decoding (<0xHH> UTF-8 sequence preservation)
+        if asr.zh_recognizer is not None:
+            tok2id = {v: k for k, v in asr.zh_recognizer.id2tok.items()}
+            wo_id = next((k for k, v in asr.zh_recognizer.id2tok.items() if v == "我"), None)
+            b_ids = [tok2id.get(t) for t in ("<0xE9>", "<0xBE>", "<0x98>")]
+            if wo_id is not None and all(x is not None for x in b_ids):
+                decoded_bf = asr.zh_recognizer._decode_ids([wo_id, *b_ids])
+                assert decoded_bf == "我龘", f"Byte-fallback decode failed: {decoded_bf!r}"
+                print(f"  -> [ZH-BYTE] Byte-fallback rare character preserved: {decoded_bf}")
 
         # Optional Japanese dialogue model (Haas-ja-v1.0-dialogue quantized ONNX) if installed
         if BusinessASREngine.is_haas_ja_installed(models_dir):
@@ -361,6 +377,22 @@ def test_7_languages_translation():
         print("  -> [ja -> zh] (M2M-100):", zh_res)
         print("  -> [ja -> ko] (M2M-100):", ko_res)
 
+        # 4. B5 / P2: Staged multicast async (FuguMT en delivered first, then M2M batch) & cancel_pending
+        import threading
+        staged_events = []
+        done_ev = threading.Event()
+
+        def _on_staged(_src, trans_dict):
+            staged_events.append(dict(trans_dict))
+            if "zh" in trans_dict:
+                done_ev.set()
+
+        translator.translate_multicast_async("本日の四半期決算を確認します。", "ja", ["en", "zh"], _on_staged)
+        assert done_ev.wait(timeout=15.0), "Timed out waiting for staged multicast translation"
+        assert len(staged_events) == 2, f"Expected 2 staged callbacks (FuguMT then M2M), got {staged_events}"
+        assert "en" in staged_events[0] and "zh" in staged_events[1], f"Unexpected staged order: {staged_events}"
+        translator.cancel_pending()
+
         translator.shutdown()
     print("  [PASS] 7-language bidirectional translation verified with zero outbound network calls.")
 
@@ -391,6 +423,13 @@ def test_language_identification():
         ("self", "Guten Tag, wie geht es Ihnen?", ["ja", "de"], "de", "German"),
         ("self", "Bonjour tout le monde", ["ja", "fr"], "fr", "French"),
         ("self", "No preguntes que puede hacer tu país por ti", ["ja", "es"], "es", "Spanish"),
+        # B1 regressions: shared acute 'é', unselected languages, English with 'die' / 'résumé'
+        ("remote", "¿Qué tal? También tenemos una reunión después.", ["ja", "es"], "es", "Spanish with acute e (ja+es)"),
+        ("remote", "¿Qué tal? También tenemos una reunión después.", ["en", "es"], "es", "Spanish with acute e (en+es)"),
+        ("remote", "Creo que la reunión es mañana", ["fr", "es"], "es", "Spanish vs French with shared words"),
+        ("remote", "Vamos a revisar la propuesta para el cliente", ["fr", "es", "en"], "es", "Spanish proposal (fr+es+en)"),
+        ("self", "We will die if we miss the deadline", ["en", "de"], "en", "English containing 'die' (en+de)"),
+        ("self", "Let's update my résumé and the café menu", ["en", "fr"], "en", "English with loanword accents (en+fr)"),
     ]
 
     for track, text, langs, expected, desc in test_cases:
@@ -490,6 +529,13 @@ def test_security_and_system():
     assert len(ws._transcript_history) > 0, "History should contain published transcript"
     server.clear_history()
     assert len(ws._transcript_history) == 0, "History must be empty after clear_history()"
+
+    # B11: _offer_queue must drop silently without raising asyncio.QueueFull
+    import asyncio
+    full_q: asyncio.Queue = asyncio.Queue(maxsize=1)
+    full_q.put_nowait("first")
+    ws._offer_queue(full_q, "overflow_should_drop")
+    assert full_q.qsize() == 1
 
     # 3. Audio process enumeration
     procs = list_audio_processes()

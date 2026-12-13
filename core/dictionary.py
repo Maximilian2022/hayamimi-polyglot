@@ -326,42 +326,45 @@ class BusinessDictionary:
 
         return best_match
 
-    def apply_replacements(self, text: str) -> str:
+    def apply_replacements(self, text: str, lang: Optional[str] = None) -> str:
         """
         Apply post-decoding corrections:
-        1. Pre-compiled boundary & literal replacements from term_replacements.txt
+        1. Pre-compiled boundary & literal replacements from term_replacements.txt (Japanese only)
         2. English acronym case normalization from Instant Hotwords
-        3. SudachiPy morphological phonetic matching (for texts containing Japanese characters)
+        3. SudachiPy morphological phonetic matching (Japanese with active Instant Hotwords only)
         """
         if not text:
             return ""
 
         res = text
+        is_ja = lang in (None, "ja")
 
         # ----------------------------------------------------------------------
-        # Phase 1: Static Term Replacements (Literal + Boundary-aware Regex)
+        # Phase 1: Static Term Replacements (Japanese only to prevent false positives on en/es/zh)
         # ----------------------------------------------------------------------
-        for misheard, correct in self._literal_static_replacements:
-            if misheard in res:
-                res = res.replace(misheard, correct)
+        if is_ja:
+            for misheard, correct in self._literal_static_replacements:
+                if misheard in res:
+                    res = res.replace(misheard, correct)
 
-        for pat, correct in self._compiled_static_regex:
-            res = pat.sub(correct, res)
-
-        # ----------------------------------------------------------------------
-        # Phase 2: Acronym Case Normalization (Word boundaries)
-        # ----------------------------------------------------------------------
-        for pat, hw in self._instant_ascii_patterns:
-            res = pat.sub(hw, res)
+            for pat, correct in self._compiled_static_regex:
+                res = pat.sub(correct, res)
 
         # ----------------------------------------------------------------------
-        # Phase 3: SudachiPy Morphological & Phonetic Correction (Japanese only)
+        # Phase 2: Acronym Case Normalization from Instant Hotwords (Word boundaries)
         # ----------------------------------------------------------------------
-        if not _JP_CHAR_RE.search(res):
+        if lang not in ("zh", "ko"):
+            for pat, hw in self._instant_ascii_patterns:
+                res = pat.sub(hw, res)
+
+        # ----------------------------------------------------------------------
+        # Phase 3: SudachiPy Morphological & Phonetic Correction (Japanese + Hotwords only)
+        # ----------------------------------------------------------------------
+        if not is_ja or not self.instant_hotword_readings or not _JP_CHAR_RE.search(res):
             return res
 
         tokenizer = self._get_tokenizer()
-        if tokenizer is not None and (self.instant_hotword_readings or self.static_terms):
+        if tokenizer is not None:
             from sudachipy import SplitMode
             try:
                 with self._lock:
@@ -380,11 +383,10 @@ class BusinessDictionary:
                             continue
 
                         # 2. Check phonetic match against Instant Hotwords
-                        if self.instant_hotword_readings:
-                            phonetic_replacement = self._find_phonetic_match(surf, reading, pos)
-                            if phonetic_replacement:
-                                corrected_tokens.append(phonetic_replacement)
-                                continue
+                        phonetic_replacement = self._find_phonetic_match(surf, reading, pos)
+                        if phonetic_replacement:
+                            corrected_tokens.append(phonetic_replacement)
+                            continue
 
                         corrected_tokens.append(surf)
 

@@ -943,3 +943,25 @@
   5. **リリースバージョン更新と任意モデル ZIP 公開 (`version.txt`, `config.default.json`, GitHub Release `v1.0.5`)**:
      - `version.txt` および `config.default.json` を `1.0.5` に更新（NPU アドオン互換性維持のため `core/npu/addon_min_app.txt` は `1.0.2` を維持）。
      - GitHub Release `v1.0.5` に `hayamimi-polyglot-ja-haas-dialogue-v1.0-onnx.zip` を公開し、`scripts/download_models.py --with-haas-ja` から優先取得できるよう整備。
+
+
+## 45. `docs/Report/Report.md` 指摘事項の選定実装（不具合解消・CPU高速化・長時間会議安定化）
+- **対象**: `docs/Report/Report.md` のうち優先度・実装価値の高い選定項目（B1〜B11, B14一部, P1, P2, P4, P6）を一括改修（見送り 5 項目: B12, B13, P3, P5, B14 テスト参照資産削除を除く）。
+- **実施内容**:
+  1. **多言語判定・スレッド競合・直前言語優先 (`main.py`, `core/asr_engine.py`)**:
+     - `B1`: `_detect_src_lang` の候補を選択中言語に限定し、`é` 等を仏語固有から除外、機能語は言語別スコア比較へ刷新（`ja+es`/`fr+es`/`en+de`/`en+fr` 回帰テスト追加）。
+     - `B3 / B14`: `transcribe_pcm_with_lang()` を新設し、`(text, detected_lang)` のローカル返却でトラック間の `last_detected_lang` 競合を解消（Parakeet 経路の言語記録漏れも解消）。
+     - `P1`: `SessionWorker._track_last_lang` と `_try_preferred_language()` により、各トラックで前回確定言語のモデルを先行プローブし平均推論回数をほぼ 1 回へ削減。Latin 主体時は `Moonshine-zh` プローブもスキップ。
+  2. **中国語 byte-fallback 復元 & 言語別辞書・Sudachi 最適化 (`core/moonshine_asr.py`, `core/dictionary.py`)**:
+     - `B2`: `_decode_ids()` で `<0xHH>` バイトトークンを捨てずに `bytearray` へ溜めて UTF-8 復元し、語彙外漢字の欠落を解消。
+     - `B7 / P4`: `apply_replacements(text, lang)` で和文静的置換と Sudachi 形態素解析を日本語（`lang in (None, "ja")`）かつホットワード登録時のみに限定。
+  3. **非同期モデル切替・有界段階翻訳・音声負荷分離 (`core/asr_engine.py`, `core/translator.py`, `core/audio/dual_capture.py`, `main.py`)**:
+     - `B4`: 言語変更・`Haas-ja` 切替・高精度モード切替を `_run_async_model_task()` による世代管理付きバックグラウンド実行へ移行し UI フリーズを解消。
+     - `B5 / P2 / B14`: `LocalTranslator` に最大 4 件の有界キュー・世代キャンセル (`cancel_pending()`)・FuguMT 先行段階コールバック・モデル読込エラーログを実装。
+     - `B6 / B8 / B9`: マイク PortAudio コールバックを `SimpleQueue.put` のみに軽量化（`input_overflow` ログ付）、8 秒強制分割を 6〜8 秒窓内の最小エネルギー点での分割へ改善、`config.json` の `asr.threads` / `asr.vad_threshold` を実反映。
+  4. **Web ビュー・パネル効率化・手動更新チェック (`ui/web_server.py`, `ui/control_panel.py`)**:
+     - `B11`: `_offer_queue()` により満杯 SSE キューでの `asyncio.QueueFull` 例外ログを抑止。
+     - `P6`: Web ビューおよびコントロールパネルの毎イベント全件再構築を廃止しコピー時組み立て化、Web DOM カードにも 100 件上限を適用。また段階翻訳マージ（`card._translations`）に対応。
+     - `B10`: ボトムバーに手動「🔄 更新確認」ボタンを追加し、起動時の完全オフラインを維持したまま `check_for_updates(manual=True)` を接続。
+  5. **リリースバージョン更新 (`version.txt`, `config.default.json`, GitHub Release `v1.0.6`)**:
+     - `version.txt` および `config.default.json` を `1.0.6` に更新（`core/npu/addon_min_app.txt` は `1.0.2` を維持）。

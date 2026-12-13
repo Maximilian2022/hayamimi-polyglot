@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import platform
+import queue
 import threading
 from typing import Callable, Optional
 
@@ -128,82 +129,101 @@ class DualTrackCapture:
 
         print(f"[Audio Mic] Target device: '{device_name}' (ID: {self.mic_device}, WASAPI: {is_wasapi})")
 
-        # Approach 1: Direct 16kHz stream (with auto_convert for WASAPI)
-        opened = False
-        extra_settings = None
-        if is_wasapi and hasattr(sd, "WasapiSettings"):
-            try:
-                extra_settings = sd.WasapiSettings(auto_convert=True)
-            except Exception:
-                pass
+        # Offload VAD/locking/resampling out of the PortAudio callback onto a dedicated thread (B6)
+        mic_queue: queue.SimpleQueue[Optional[np.ndarray]] = queue.SimpleQueue()
 
-        try:
-            def direct_cb(indata, frames, time_info, status):
-                if not self.running:
-                    raise sd.CallbackStop()
-                mono = indata[:, 0].copy()
-                self.on_chunk("self", mono)
-
-            with sd.InputStream(
-                samplerate=self.sample_rate,
-                channels=1,
-                dtype="float32",
-                blocksize=self.chunk_size,
-                device=self.mic_device,
-                extra_settings=extra_settings,
-                callback=direct_cb,
-            ):
-                print(f"[Audio Mic] Direct 16kHz stream started on '{device_name}'.")
-                opened = True
-                while self.running and not self._stop_event.is_set():
-                    self._stop_event.wait(0.1)
-        except Exception as exc:
-            print(f"[Audio Mic] Direct stream open notice ({exc}). Switching to native-rate fallback...")
-
-        if opened or not self.running or self._stop_event.is_set():
-            return
-
-        # Approach 2: Adaptive native samplerate + channels fallback with software resampler
-        try:
-            native_sr = int(dev_info.get("default_samplerate", 48000)) if dev_info else 48000
-            max_in = int(dev_info.get("max_input_channels", 1)) if dev_info else 1
-            native_ch = max(1, min(2, max_in))
-            native_block = int(native_sr * 0.032)  # ~32ms
-
+        def _mic_consumer() -> None:
             rem_buf = np.zeros(0, dtype=np.float32)
-            rem_lock = threading.Lock()
+            while True:
+                item = mic_queue.get()
+                if item is None:
+                    break
+                if not self.running or self._stop_event.is_set():
+                    continue
+                sr_in, block = item
+                if sr_in == self.sample_rate and len(block) == self.chunk_size:
+                    self.on_chunk("self", block)
+                    continue
+                resampled = _resample_linear(block, sr_in, self.sample_rate) if sr_in != self.sample_rate else block
+                rem_buf = np.concatenate([rem_buf, resampled]) if len(rem_buf) else resampled
+                while len(rem_buf) >= self.chunk_size:
+                    chunk = rem_buf[:self.chunk_size]
+                    rem_buf = rem_buf[self.chunk_size:]
+                    self.on_chunk("self", chunk)
 
-            def native_cb(indata, frames, time_info, status):
-                nonlocal rem_buf
-                if not self.running:
-                    raise sd.CallbackStop()
-                if native_ch > 1:
-                    mono = indata.mean(axis=1)
-                else:
-                    mono = indata[:, 0]
-                resampled = _resample_linear(mono, native_sr, self.sample_rate)
-                with rem_lock:
-                    rem_buf = np.concatenate([rem_buf, resampled])
-                    while len(rem_buf) >= self.chunk_size:
-                        chunk = rem_buf[:self.chunk_size]
-                        rem_buf = rem_buf[self.chunk_size:]
-                        self.on_chunk("self", chunk)
+        consumer_thread = threading.Thread(target=_mic_consumer, name="DualCapture-MicWorker", daemon=True)
+        consumer_thread.start()
 
-            with sd.InputStream(
-                samplerate=native_sr,
-                channels=native_ch,
-                dtype="float32",
-                blocksize=native_block,
-                device=self.mic_device,
-                callback=native_cb,
-            ):
-                print(f"[Audio Mic] Native fallback stream running ({native_sr}Hz {native_ch}ch -> 16kHz) on '{device_name}'.")
-                while self.running and not self._stop_event.is_set():
-                    self._stop_event.wait(0.1)
-        except Exception as exc2:
-            msg = f"マイク入力の初期化に失敗しました ({device_name}): {exc2}"
-            print(f"[Audio Mic] Critical: {msg}")
-            self._notify_error("self", msg)
+        try:
+            # Approach 1: Direct 16kHz stream (with auto_convert for WASAPI)
+            opened = False
+            extra_settings = None
+            if is_wasapi and hasattr(sd, "WasapiSettings"):
+                try:
+                    extra_settings = sd.WasapiSettings(auto_convert=True)
+                except Exception:
+                    pass
+
+            try:
+                def direct_cb(indata, frames, time_info, status):
+                    if not self.running:
+                        raise sd.CallbackStop()
+                    if status and getattr(status, "input_overflow", False):
+                        print("[Audio Mic] Input overflow detected in direct stream.")
+                    mic_queue.put((self.sample_rate, indata[:, 0].copy()))
+
+                with sd.InputStream(
+                    samplerate=self.sample_rate,
+                    channels=1,
+                    dtype="float32",
+                    blocksize=self.chunk_size,
+                    device=self.mic_device,
+                    extra_settings=extra_settings,
+                    callback=direct_cb,
+                ):
+                    print(f"[Audio Mic] Direct 16kHz stream started on '{device_name}'.")
+                    opened = True
+                    while self.running and not self._stop_event.is_set():
+                        self._stop_event.wait(0.1)
+            except Exception as exc:
+                print(f"[Audio Mic] Direct stream open notice ({exc}). Switching to native-rate fallback...")
+
+            if opened or not self.running or self._stop_event.is_set():
+                return
+
+            # Approach 2: Adaptive native samplerate + channels fallback with software resampler
+            try:
+                native_sr = int(dev_info.get("default_samplerate", 48000)) if dev_info else 48000
+                max_in = int(dev_info.get("max_input_channels", 1)) if dev_info else 1
+                native_ch = max(1, min(2, max_in))
+                native_block = int(native_sr * 0.032)  # ~32ms
+
+                def native_cb(indata, frames, time_info, status):
+                    if not self.running:
+                        raise sd.CallbackStop()
+                    if status and getattr(status, "input_overflow", False):
+                        print("[Audio Mic] Input overflow detected in native fallback stream.")
+                    mono = indata.mean(axis=1).copy() if native_ch > 1 else indata[:, 0].copy()
+                    mic_queue.put((native_sr, mono))
+
+                with sd.InputStream(
+                    samplerate=native_sr,
+                    channels=native_ch,
+                    dtype="float32",
+                    blocksize=native_block,
+                    device=self.mic_device,
+                    callback=native_cb,
+                ):
+                    print(f"[Audio Mic] Native fallback stream running ({native_sr}Hz {native_ch}ch -> 16kHz) on '{device_name}'.")
+                    while self.running and not self._stop_event.is_set():
+                        self._stop_event.wait(0.1)
+            except Exception as exc2:
+                msg = f"マイク入力の初期化に失敗しました ({device_name}): {exc2}"
+                print(f"[Audio Mic] Critical: {msg}")
+                self._notify_error("self", msg)
+        finally:
+            mic_queue.put(None)
+            consumer_thread.join(timeout=1.0)
 
     def _run_remote(self) -> None:
         """Capture Zoom/Teams or Speaker audio."""
