@@ -965,3 +965,10 @@
      - `B10`: ボトムバーに手動「🔄 更新確認」ボタンを追加し、起動時の完全オフラインを維持したまま `check_for_updates(manual=True)` を接続。
   5. **リリースバージョン更新 (`version.txt`, `config.default.json`, GitHub Release `v1.0.6`)**:
      - `version.txt` および `config.default.json` を `1.0.6` に更新（`core/npu/addon_min_app.txt` は `1.0.2` を維持）。
+
+
+## 46. Haas-ja-v1.0-dialogue オプションモデル ZIP のリリース自動引き継ぎ添付（CI 改善）
+- **背景**: ポータブル版本体 ZIP（Win 1.78 GiB / Mac 1.85 GiB）へ `Haas-ja-v1.0-dialogue` ONNX（ZIP 約 413 MB）を同梱すると GitHub Releases の 2 GiB/ファイル上限を超えるため、NPU アドオンと同様に別 ZIP アドオン方式を維持しつつ、最新リリースページにも同アセットを並べて添付して利用者のアクセス性を高める。
+- **実施内容 (`.github/workflows/ci-release-portable.yml`, `docs/memory.md`)**:
+  - `build-and-release` ジョブ（`matrix.os_suffix == 'windows'` かつ非 PR 時）の末尾に `Ensure Optional Haas-ja-dialogue Model Asset on GitHub Release` ステップを追加。
+  - 当該バージョンタグに `hayamimi-polyglot-ja-haas-dialogue-v1.0-onnx.zip` が未添付の場合、直近 20 リリースから同アセットを探索して相対一時ディレクトリ（`_haas_asset_tmp`）経由で自動アップロードする。

@@ -156,3 +156,4 @@ hayamimi-polyglot/
   - **任意追加オプションとして `Haas-ja-v1.0-dialogue` 量子化 ONNX（約 459MB, Apache-2.0）を採用**：
     - `sherpa-onnx==2.0.1` での実機 A/B テストにて、ロード `1.92s`・RAM `+535MB`・RTF `0.061〜0.063`（約16倍速）、雑音のみ幻聴 `0/4`、句読点・口語・漢字変換の大幅な精度向上を確認。
     - `scripts/download_models.py --with-haas-ja`（GitHub Release アセット `hayamimi-polyglot-ja-haas-dialogue-v1.0-onnx.zip` 優先探索 ➔ Hugging Face ミラーフォールバック）、GUI インストーラー任意チェックボックス、設定画面 `🇯🇵 日本語モデル` ドロップダウン（`config.json` の `asr.ja_model`: `"reazon"` | `"haas_ja_dialogue"`）で切替可能。
+    - `ci-release-portable.yml` により、直近リリースに存在する `hayamimi-polyglot-ja-haas-dialogue-v1.0-onnx.zip` を各バージョンリリース（`v1.0.6` 以降）へ自動的に引き継ぎ添付する運用とする。
