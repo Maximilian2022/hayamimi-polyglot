@@ -264,6 +264,27 @@ def test_7_languages_asr():
             print(f"  -> [{lang.upper()}] ({expected_model}): {text}")
             assert len(text) > 0, f"ASR transcription failed for {lang}"
 
+        # Optional Japanese dialogue model (Haas-ja-v1.0-dialogue quantized ONNX) if installed
+        if BusinessASREngine.is_haas_ja_installed(models_dir):
+            assert asr.set_ja_model(BusinessASREngine.JA_MODEL_HAAS_DIALOGUE), "Failed to activate Haas-ja dialogue"
+            assert asr.ja_model == BusinessASREngine.JA_MODEL_HAAS_DIALOGUE
+            ja_wav = _HERE / "models/sherpa-onnx-zipformer-ja-en-reazonspeech-2025-01-17/test_wavs/test_ja_2.wav"
+            ja_audio, ja_sr = sf.read(str(ja_wav))
+            if ja_audio.ndim > 1:
+                ja_audio = ja_audio[:, 0]
+            if ja_sr != 16000:
+                n_out = max(1, int(round(len(ja_audio) * 16000.0 / float(ja_sr))))
+                ja_audio = np.interp(
+                    np.linspace(0.0, 1.0, n_out, endpoint=False),
+                    np.linspace(0.0, 1.0, len(ja_audio), endpoint=False),
+                    ja_audio,
+                )
+            haas_txt = asr.transcribe_pcm(ja_audio.astype(np.float32), hint_lang="ja")
+            print(f"  -> [JA-OPT] (Haas-ja-v1.0-dialogue): {haas_txt}")
+            assert len(haas_txt) > 0, "Haas-ja-v1.0-dialogue transcription failed"
+            assert asr.set_ja_model(BusinessASREngine.JA_MODEL_REAZON)
+            assert asr.haas_ja_recognizer is None, "Haas-ja recognizer should be unloaded when switching back"
+
     print("  [PASS] All 7 core languages ASR verified with zero outbound network calls.")
 
 

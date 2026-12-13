@@ -55,3 +55,10 @@
 - [x] **新バージョン公開時の SAC 事前検知自動化 (案A + 案B)**
   - [x] 案A: `scripts/check_sac_trust.py`（動的 import + `WinVerifyTrust` 署名検査 + `MpCmdRun.exe -TrustCheck` による Defender ISG クラウド評価照会）を実装し、`ci-release-portable.yml` および `scripts/build_portable_win.py` に統合（現行環境 PASS=0 / `ctranslate2==4.9.1` FAIL=1 実機検証済み）
   - [x] 案B: `.github/dependabot.yml` に `cooldown: default-days: 7` を追加し、公開直後の未評価 wheel の即時 PR 化を防止
+
+## 日本語対話向け ASR 3モデルの検証と Haas-ja-v1.0-dialogue 任意オプション統合 (2026-12-13)
+- [x] DeNA AI 3モデル（`nemotron-3.5-asr-streaming-0.6b-ja-dialogue`, `parakeet-tdt_ctc-0.6b-ja-dialogue`, `Haas-ja-v1.0-dialogue`）の仕様・ライセンス・CPU RTF・RAM・互換性検証および実機 A/B ベンチマーク完了
+- [x] `scripts/download_models.py` に GitHub Releases アセット優先取得 ＋ Hugging Face フォールバックの `ensure_haas_ja_model()` / `--with-haas-ja` を実装
+- [x] `core/asr_engine.py`, `main.py`, `ui/control_panel.py`, `config.default.json` に `ja_model` 動的切替（`reazon` / `haas_ja_dialogue`）と未導入時案内を実装
+- [x] `installer_gui.py`, `setup.ps1` (純粋 7-bit ASCII 維持), `setup.sh` (LF 維持), `Third_Party_Notices.md`, `test_polyglot_suite.py` を更新
+- [x] GitHub Release (`v1.0.5`) への `hayamimi-polyglot-ja-haas-dialogue-v1.0-onnx.zip` 配布および `main` へのプッシュ・リリース実施

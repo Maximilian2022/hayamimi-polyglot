@@ -47,7 +47,7 @@ hayamimi-polyglot/
 ├── setup.sh                # macOS 向けセットアップランチャー (LF)
 ├── start.bat / start.sh    # 起動ランチャー
 ├── test_polyglot_suite.py  # 総合検証テストスイート (全8テスト)
-└── version.txt             # セマンティックバージョニング (1.0.3)
+└── version.txt             # セマンティックバージョニング (1.0.5)
 ```
 
 ---
@@ -135,3 +135,11 @@ hayamimi-polyglot/
 - **韓国語 (`ko`)**: **NVIDIA Nemotron 3.5 ASR Streaming 0.6B (`sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-1120ms-int8`, OpenMDW-1.1)** を `sherpa_onnx.OnlineRecognizer`（`feature_dim=128`、末尾 1.2s 無音パディング）で駆動。
 - **将来 Moonshine KO Streaming (MIT) への自動優先切替**: `core/asr_engine.py` の `_init_ko()` は `models/sherpa-onnx-moonshine-streaming-*-ko*`（`from_moonshine_v2`）または `models/moonshine-streaming-*-ko*`（`MoonshineStreamingRecognizer` 5-graph）が存在する場合は Nemotron より優先ロードする設計とし、公開後のシームレスな乗り換えに対応。
 - **多言語自動ルーティング (`Strategy B`)**: 韓国語がアクティブかつ Nemotron 使用時は `language="auto"` プローブにより他言語への誤ハングル出力を抑制し、併せて `nem_auto_hint` と ReazonSpeech/Moonshine-zh 比較により `ja`/`zh`/`ko`/`en` の自動振り分け精度を維持。
+
+### ⑬ 任意追加オプション：日本語対話向け高精度 ASR (`Haas-ja-v1.0-dialogue`)
+- **検証結果（v1.0.4 時点）**:
+  - `dena-ai` 公開の日本語対話 3 モデル（`nemotron-3.5-asr-streaming-0.6b-ja-dialogue`, `parakeet-tdt_ctc-0.6b-ja-dialogue`, `Haas-ja-v1.0-dialogue`）を精査・実測。
+  - **標準は引き続き `ReazonSpeech Zipformer INT8`（70MB / RAM +163MB / RTF ~0.016）を維持**：ポータブル版 ZIP は現在非圧縮ベース約 2.0GB であり GitHub Releases の 2 GiB 上限近傍にあるため、0.6B モデルでの全面置換は行わない。
+  - **任意追加オプションとして `Haas-ja-v1.0-dialogue` 量子化 ONNX（約 459MB, Apache-2.0）を採用**：
+    - `sherpa-onnx==2.0.1` での実機 A/B テストにて、ロード `1.92s`・RAM `+535MB`・RTF `0.061〜0.063`（約16倍速）、雑音のみ幻聴 `0/4`、句読点・口語・漢字変換の大幅な精度向上を確認。
+    - `scripts/download_models.py --with-haas-ja`（GitHub Release アセット `hayamimi-polyglot-ja-haas-dialogue-v1.0-onnx.zip` 優先探索 ➔ Hugging Face ミラーフォールバック）、GUI インストーラー任意チェックボックス、設定画面 `🇯🇵 日本語モデル` ドロップダウン（`config.json` の `asr.ja_model`: `"reazon"` | `"haas_ja_dialogue"`）で切替可能。

@@ -104,6 +104,7 @@ class ControlPanel(QtWidgets.QWidget):
     config_changed = Signal(dict)
     hotwords_submitted = Signal(str)
     high_accuracy_toggled = Signal(bool)
+    ja_model_changed = Signal(str)  # "reazon" | "haas_ja_dialogue"
     update_available = Signal(str)
     status_warning = Signal(str)
     device_changed = Signal(str)  # "cpu" | "npu" (takes effect on the next start)
@@ -123,6 +124,7 @@ class ControlPanel(QtWidgets.QWidget):
         self.browser_url_provider: Optional[Callable[[], str]] = None
         self.device_summary_provider: Optional[Callable[[], Dict[str, str]]] = None
         self._device_pref: str = "cpu"
+        self._ja_model_pref: str = "reazon"
 
         self._save_timer = QtCore.QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -330,6 +332,22 @@ class ControlPanel(QtWidgets.QWidget):
         self.chk_high_acc.toggled.connect(self.on_high_accuracy_toggled)
         row_asr.addWidget(self.chk_high_acc)
         settings_layout.addLayout(row_asr)
+
+        # Japanese ASR Model selection (ReazonSpeech default vs Optional Haas-ja-v1.0-dialogue)
+        row_ja_model = QtWidgets.QHBoxLayout()
+        lbl_ja_model = QtWidgets.QLabel("🇯🇵 日本語モデル:")
+        lbl_ja_model.setStyleSheet("font-weight: bold;")
+        row_ja_model.addWidget(lbl_ja_model)
+        self.combo_ja_model = QtWidgets.QComboBox()
+        self.combo_ja_model.addItem("軽量・高速 (ReazonSpeech / 標準)", "reazon")
+        self.combo_ja_model.addItem("高精度・対話強化 (Haas-ja 対話 / 任意)", "haas_ja_dialogue")
+        self.combo_ja_model.setToolTip(
+            "・軽量・高速 (ReazonSpeech): 約 70MB / 超高速 CPU 動作（既定）\n"
+            "・高精度・対話強化 (Haas-ja 対話): 相づち・数字・雑音耐性に強い（要「⚙️ モデル追加/更新」で約 460MB 取得）"
+        )
+        self.combo_ja_model.currentIndexChanged.connect(self.on_ja_model_changed)
+        row_ja_model.addWidget(self.combo_ja_model, 1)
+        settings_layout.addLayout(row_ja_model)
 
         # Inference device (CPU / Intel NPU). The row only appears when an NPU is really usable.
         self.row_device_widget = QtWidgets.QWidget()
@@ -753,6 +771,14 @@ class ControlPanel(QtWidgets.QWidget):
             high_acc = cfg.get("asr", {}).get("high_accuracy_mode", True)
             self.chk_high_acc.setChecked(bool(high_acc))
 
+            saved_ja_model = str(cfg.get("asr", {}).get("ja_model", "reazon"))
+            if saved_ja_model == "haas_ja_dialogue" and self._is_haas_ja_installed():
+                self._ja_model_pref = "haas_ja_dialogue"
+            else:
+                self._ja_model_pref = "reazon"
+            ja_idx = self.combo_ja_model.findData(self._ja_model_pref)
+            self.combo_ja_model.setCurrentIndex(max(ja_idx, 0))
+
             saved_device = str(cfg.get("asr", {}).get("device", "cpu"))
             self._device_pref = saved_device if saved_device in ("cpu", "npu") else "cpu"
             idx = self.combo_device.findData(self._device_pref)
@@ -790,6 +816,7 @@ class ControlPanel(QtWidgets.QWidget):
 
             asr_cfg = cfg.setdefault("asr", {})
             asr_cfg["high_accuracy_mode"] = self.chk_high_acc.isChecked()
+            asr_cfg["ja_model"] = self._ja_model_pref
             asr_cfg["device"] = self._device_pref
 
             tmp_path = _CONFIG_PATH.with_suffix(".json.tmp")
@@ -839,6 +866,44 @@ class ControlPanel(QtWidgets.QWidget):
                 parts.append(f"{label}: CPU")
         if self._device_pref == "npu":
             self.lbl_device_status.setText(" / ".join(parts))
+
+    def _is_haas_ja_installed(self) -> bool:
+        """Return True if the optional Haas-ja-v1.0-dialogue model files are present locally."""
+        try:
+            from core.asr_engine import BusinessASREngine
+            root = Path(__file__).resolve().parent.parent
+            for cand in (root / "models", Path("models"), root.parent / "models"):
+                if BusinessASREngine.is_haas_ja_installed(cand):
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def on_ja_model_changed(self, _index: int):
+        if getattr(self, "_loading_settings", False):
+            return
+        selected = str(self.combo_ja_model.currentData() or "reazon")
+        if selected == "haas_ja_dialogue" and not self._is_haas_ja_installed():
+            QtWidgets.QMessageBox.information(
+                self,
+                "日本語対話モデルが未取得です",
+                "「高精度・対話強化 (Haas-ja-v1.0-dialogue / 約 460MB)」を使用するには、\n"
+                "以下のいずれかでモデルを追加取得してください：\n\n"
+                "1. 右下の「⚙️ モデル追加/更新」から\n"
+                "   『💬 高精度 日本語対話 ASR (Haas-ja-v1.0-dialogue)』にチェックを入れて更新\n"
+                "2. CLI で実行: scripts/download_models.py --with-haas-ja",
+            )
+            self.combo_ja_model.blockSignals(True)
+            try:
+                self.combo_ja_model.setCurrentIndex(max(self.combo_ja_model.findData("reazon"), 0))
+            finally:
+                self.combo_ja_model.blockSignals(False)
+            self._ja_model_pref = "reazon"
+            return
+
+        self._ja_model_pref = selected
+        self.ja_model_changed.emit(selected)
+        self.save_settings()
 
     def on_high_accuracy_toggled(self, checked: bool):
         self.high_accuracy_toggled.emit(checked)

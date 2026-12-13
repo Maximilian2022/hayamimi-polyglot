@@ -169,6 +169,7 @@ class InstallWorker(QThread):
         with_sense_voice: bool,
         with_npu: bool = False,
         with_zipformer_vi: bool = False,
+        with_haas_ja: bool = False,
         should_launch: bool = True,
     ):
         super().__init__()
@@ -177,6 +178,7 @@ class InstallWorker(QThread):
         self.with_parakeet = with_parakeet
         self.with_sense_voice = with_sense_voice
         self.with_npu = with_npu
+        self.with_haas_ja = with_haas_ja
         self.should_launch = should_launch
 
     def run(self):
@@ -381,7 +383,7 @@ class InstallWorker(QThread):
             local_cache = script_dir / "models"
             if local_cache.is_dir() and local_cache.resolve() != models_dir.resolve():
                 self.log_signal.emit(f"📦 ローカルモデル ({local_cache}) を確認中...")
-                for m in [
+                local_model_names = [
                     "sherpa-onnx-zipformer-ja-en-reazonspeech-2025-01-17",
                     "silero_vad.onnx",
                     "mojicast-m2m100-ct2",
@@ -389,7 +391,10 @@ class InstallWorker(QThread):
                     "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
                     "moonshine-streaming-tiny-zh-onnx",
                     "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-1120ms-int8",
-                ]:
+                ]
+                if self.with_haas_ja:
+                    local_model_names.append("haas-ja-v1.0-dialogue-onnx-quantized")
+                for m in local_model_names:
                     src = local_cache / m
                     dst = models_dir / m
                     if src.exists() and not dst.exists():
@@ -407,6 +412,8 @@ class InstallWorker(QThread):
                     dl_cmd.append("--no-parakeet")
                 if not self.with_sense_voice:
                     dl_cmd.append("--no-asian-asr")
+                if self.with_haas_ja:
+                    dl_cmd.append("--with-haas-ja")
                 dl_proc = subprocess.Popen(
                     dl_cmd,
                     cwd=str(self.target_dir),
@@ -590,6 +597,14 @@ class InstallerWindow(QMainWindow):
         group_models_layout.addWidget(self.chk_sensevoice)
         group_models_layout.addWidget(lbl_sv_sub)
 
+        self.chk_haas_ja = QCheckBox("💬 高精度 日本語対話 ASR (Haas-ja-v1.0-dialogue: 約 460MB・任意)")
+        self.chk_haas_ja.setChecked(False)
+        self.chk_haas_ja.setEnabled(True)
+        lbl_haas_sub = QLabel("  • 相づち・数字・雑音耐性に強い日本語対話モデル (Apache-2.0 / CPU INT8+4bit)")
+        lbl_haas_sub.setObjectName("lblSub")
+        group_models_layout.addWidget(self.chk_haas_ja)
+        group_models_layout.addWidget(lbl_haas_sub)
+
         self.chk_npu: QCheckBox | None = None
         if platform.system() == "Windows":
             self.chk_npu = QCheckBox("🧠 Intel NPU モード用アドオンを追加取得する (任意: 約 1.8GB)")
@@ -752,6 +767,9 @@ class InstallerWindow(QMainWindow):
 
     def update_path_status(self):
         path = Path(self.txt_path.text().strip())
+        if hasattr(self, "chk_haas_ja"):
+            has_haas = (path / "models" / "haas-ja-v1.0-dialogue-onnx-quantized" / "encoder.quantized.onnx").is_file()
+            self.chk_haas_ja.setChecked(has_haas)
         if (path / "main.py").exists():
             self.btn_install.setText("🔄 アップデート / モデル確認を開始")
             self.lbl_path_notice.setText("✨ 既存の Hayamimi Polyglot 環境を検出しました（更新・モデル確認モード）")
@@ -781,6 +799,7 @@ class InstallerWindow(QMainWindow):
         self.chk_clean_venv.setEnabled(False)
         self.chk_parakeet.setEnabled(False)
         self.chk_sensevoice.setEnabled(False)
+        self.chk_haas_ja.setEnabled(False)
         if self.chk_npu is not None:
             self.chk_npu.setEnabled(False)
 
@@ -790,6 +809,7 @@ class InstallerWindow(QMainWindow):
             with_parakeet=self.chk_parakeet.isChecked(),
             with_sense_voice=self.chk_sensevoice.isChecked(),
             with_npu=bool(self.chk_npu is not None and self.chk_npu.isChecked()),
+            with_haas_ja=self.chk_haas_ja.isChecked(),
             should_launch=self.chk_launch.isChecked(),
         )
         self.worker.log_signal.connect(self.append_log)

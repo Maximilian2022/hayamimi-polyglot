@@ -4,6 +4,7 @@ param(
     [switch]$Unattended,
     [switch]$WithParakeet,
     [switch]$WithSenseVoice,
+    [switch]$WithHaasJa,
     [switch]$WithNpu,
     [string]$InstallPath = ""
 )
@@ -193,7 +194,9 @@ $dlScript = Join-Path $targetDir "scripts\download_models.py"
 if (Test-Path $dlScript) {
     # Verifying / downloading required AI models...
     Write-Host (Invoke-DecodeMsg '\u2b07\ufe0f \u5fc5\u9808 AI \u30e2\u30c7\u30eb\u3092\u78ba\u8a8d\u30fb\u53d6\u5f97\u4e2d...') -ForegroundColor Cyan
-    & $pyExe $dlScript --models-dir (Join-Path $targetDir "models")
+    $dlArgs = @($dlScript, "--models-dir", (Join-Path $targetDir "models"))
+    if ($WithHaasJa) { $dlArgs += "--with-haas-ja" }
+    & $pyExe @dlArgs
 }
 
 # Optional: Intel NPU add-on (ZIPs are dropped into addons\ and extracted by the app on its next start)

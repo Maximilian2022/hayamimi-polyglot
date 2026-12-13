@@ -1,6 +1,6 @@
 {
   "app_name": "Hayamimi Polyglot",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "network": {
     "host": "127.0.0.1",
     "port": 8844,
@@ -14,6 +14,7 @@
   },
   "asr": {
     "model": "ReazonSpeech + Parakeet TDT v3 + Moonshine Zh + Nemotron 3.5",
+    "ja_model": "reazon",
     "high_accuracy_mode": true,
     "threads": 2,
     "vad_threshold": 0.45,

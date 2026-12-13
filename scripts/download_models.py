@@ -6,10 +6,12 @@ Downloads official open-source INT8 models directly from GitHub releases & Huggi
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sys
 import tarfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -19,6 +21,19 @@ if hasattr(sys.stderr, "reconfigure"):
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MODELS_DIR = ROOT / "models"
+GITHUB_REPO = "Maximilian2022/hayamimi-polyglot"
+
+HAAS_JA_DIRNAME = "haas-ja-v1.0-dialogue-onnx-quantized"
+HAAS_JA_GITHUB_ASSET = "hayamimi-polyglot-ja-haas-dialogue-v1.0-onnx.zip"
+HAAS_JA_HF_REPO = "https://huggingface.co/mikasa0231/Haas-ja-v1.0-dialogue-onnx-quantized/resolve/main/"
+HAAS_JA_REQUIRED_FILES = [
+    "tokens.txt",
+    "encoder.quantized.onnx",
+    "encoder.data",
+    "decoder.onnx",
+    "joiner.onnx",
+]
+HAAS_JA_FILES = ["LICENSE", "NOTICE", *HAAS_JA_REQUIRED_FILES]
 
 MOONSHINE_ZH_REPO = "https://huggingface.co/Masterx/moonshine-streaming-tiny-zh-ONNX/resolve/main/"
 MOONSHINE_ZH_FILES = [
@@ -79,11 +94,92 @@ def extract_tar_bz2(tar_path: Path, dst_dir: Path) -> None:
     print(f"  [OK] Extracted {tar_path.name}")
 
 
+def _is_haas_ja_complete(haas_dir: Path) -> bool:
+    return haas_dir.is_dir() and all(
+        (haas_dir / fn).is_file() and (haas_dir / fn).stat().st_size > 0
+        for fn in HAAS_JA_REQUIRED_FILES
+    )
+
+
+def _find_github_release_asset(asset_name: str) -> str | None:
+    """Look up browser_download_url for a named asset across recent GitHub releases."""
+    api_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=10"
+    req = urllib.request.Request(
+        api_url,
+        headers={"User-Agent": "Hayamimi-Model-Downloader", "Accept": "application/vnd.github+json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            releases = json.loads(resp.read().decode("utf-8"))
+        for rel in releases:
+            for asset in rel.get("assets", []):
+                if asset.get("name") == asset_name and asset.get("browser_download_url"):
+                    return str(asset["browser_download_url"])
+    except Exception as exc:
+        print(f"  [Info] GitHub Releases lookup skipped ({exc}); using Hugging Face mirror.")
+    return None
+
+
+def _extract_haas_zip_safely(zip_path: Path, haas_dir: Path) -> None:
+    """Extract Haas-ja archive into haas_dir with zip-slip path traversal protection."""
+    haas_dir.mkdir(parents=True, exist_ok=True)
+    haas_resolved = haas_dir.resolve()
+    allowed = set(HAAS_JA_FILES)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            raw_name = info.filename.replace("\\", "/")
+            parts = [p for p in raw_name.split("/") if p]
+            if not parts or any(p in (".", "..") or ":" in p for p in parts):
+                raise RuntimeError(f"Unsafe ZIP entry path rejected: {info.filename}")
+            base_name = parts[-1]
+            if base_name not in allowed:
+                continue
+            target = (haas_dir / base_name).resolve()
+            target.relative_to(haas_resolved)  # raises ValueError on traversal
+            tmp_target = target.with_suffix(target.suffix + ".tmp")
+            with zf.open(info, "r") as src_f, open(tmp_target, "wb") as out_f:
+                shutil.copyfileobj(src_f, out_f, length=1024 * 1024)
+            tmp_target.replace(target)
+
+
+def ensure_haas_ja_model(models_dir: Path = DEFAULT_MODELS_DIR) -> bool:
+    """
+    Download optional Haas-ja-v1.0-dialogue (quantized ONNX) model.
+    Tries GitHub Releases asset first for speed/stability, then falls back to Hugging Face.
+    """
+    haas_dir = models_dir / HAAS_JA_DIRNAME
+    if _is_haas_ja_complete(haas_dir):
+        print(f"  [Cached] Optional Haas-ja-v1.0-dialogue model verified in {haas_dir}")
+        return True
+
+    print("[Optional] Fetching Haas-ja-v1.0-dialogue (quantized ONNX) Japanese model...")
+    gh_url = _find_github_release_asset(HAAS_JA_GITHUB_ASSET)
+    if gh_url:
+        zip_path = models_dir / (HAAS_JA_GITHUB_ASSET + ".tmp")
+        try:
+            download_file(gh_url, zip_path, f"GitHub Release {HAAS_JA_GITHUB_ASSET}")
+            _extract_haas_zip_safely(zip_path, haas_dir)
+        except Exception as exc:
+            print(f"  [WARN] GitHub Release download/extract failed ({exc}); falling back to Hugging Face...")
+        finally:
+            zip_path.unlink(missing_ok=True)
+
+    if not _is_haas_ja_complete(haas_dir):
+        haas_dir.mkdir(parents=True, exist_ok=True)
+        for fn in HAAS_JA_FILES:
+            download_file(HAAS_JA_HF_REPO + fn, haas_dir / fn, f"Haas-ja-dialogue {fn}")
+
+    return _is_haas_ja_complete(haas_dir)
+
+
 def ensure_models(
     models_dir: Path = DEFAULT_MODELS_DIR,
     with_parakeet: bool = True,
     with_asian_asr: bool = True,
     with_sense_voice: bool | None = None,
+    with_haas_ja: bool = False,
 ) -> None:
     # Keep `with_sense_voice` accepted as a deprecated alias for backward compatibility.
     if with_sense_voice is not None:
@@ -158,6 +254,11 @@ def ensure_models(
             url = f"https://huggingface.co/ishiki-emo/mojicast-fugumt-ja-en-ct2/resolve/main/{f}"
             download_file(url, dst, f"FuguMT {f}")
 
+    # 7. Optional Japanese Dialogue ASR (Haas-ja-v1.0-dialogue quantized ONNX)
+    if with_haas_ja:
+        if not ensure_haas_ja_model(models_dir):
+            raise RuntimeError("Failed to download Haas-ja-v1.0-dialogue model files.")
+
     print("\n[SUCCESS] All required AI models verified in:", models_dir)
 
 
@@ -166,11 +267,13 @@ def main() -> None:
     parser.add_argument("--models-dir", type=str, default=str(DEFAULT_MODELS_DIR))
     parser.add_argument("--no-parakeet", action="store_true")
     parser.add_argument("--no-asian-asr", "--no-sense-voice", dest="no_asian_asr", action="store_true")
+    parser.add_argument("--with-haas-ja", action="store_true", help="Also download optional Haas-ja-v1.0-dialogue model")
     args = parser.parse_args()
     ensure_models(
         models_dir=Path(args.models_dir),
         with_parakeet=not args.no_parakeet,
         with_asian_asr=not args.no_asian_asr,
+        with_haas_ja=args.with_haas_ja,
     )
 
 

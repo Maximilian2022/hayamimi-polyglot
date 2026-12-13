@@ -42,6 +42,26 @@ class BusinessASREngine:
     Runs on CPU and supports lazy loading based on active meeting languages.
     """
 
+    JA_MODEL_REAZON = "reazon"
+    JA_MODEL_HAAS_DIALOGUE = "haas_ja_dialogue"
+    HAAS_JA_DIRNAME = "haas-ja-v1.0-dialogue-onnx-quantized"
+    _HAAS_JA_REQUIRED_FILES = (
+        "encoder.quantized.onnx",
+        "encoder.data",
+        "decoder.onnx",
+        "joiner.onnx",
+        "tokens.txt",
+    )
+
+    @staticmethod
+    def is_haas_ja_installed(models_dir: Path | str) -> bool:
+        """Return True if all required files for the optional Haas-ja-v1.0-dialogue model exist."""
+        haas_dir = Path(models_dir) / BusinessASREngine.HAAS_JA_DIRNAME
+        return haas_dir.is_dir() and all(
+            (haas_dir / fn).is_file() and (haas_dir / fn).stat().st_size > 0
+            for fn in BusinessASREngine._HAAS_JA_REQUIRED_FILES
+        )
+
     def __init__(
         self,
         models_dir: Path | str | None = None,
@@ -52,6 +72,7 @@ class BusinessASREngine:
         dictionary: Optional[BusinessDictionary] = None,
         device: str = "cpu",
         npu_cpu_first: bool = True,
+        ja_model: str = JA_MODEL_REAZON,
     ):
         if models_dir is None:
             candidates = [
@@ -80,7 +101,11 @@ class BusinessASREngine:
         self._npu_err_counts: Dict[str, int] = {"reazon": 0, "parakeet": 0}
 
         # Recognizer slots (loaded lazily on demand)
-        self.recognizer: Optional[sherpa_onnx.OfflineRecognizer] = None  # ReazonSpeech (ja)
+        self.recognizer: Optional[sherpa_onnx.OfflineRecognizer] = None  # ReazonSpeech (ja default)
+        self.haas_ja_recognizer: Optional[sherpa_onnx.OfflineRecognizer] = None  # Optional Haas-ja dialogue (ja)
+        self.ja_model: str = (
+            ja_model if ja_model in (self.JA_MODEL_REAZON, self.JA_MODEL_HAAS_DIALOGUE) else self.JA_MODEL_REAZON
+        )
         self.parakeet_recognizer: Optional[sherpa_onnx.OfflineRecognizer] = None  # en, fr, de, es
         self.zh_recognizer: Optional[MoonshineStreamingRecognizer] = None  # Chinese (Moonshine Streaming)
         self.ko_recognizer: Optional[object] = None  # Korean (Moonshine KO if present, else Nemotron 3.5)
@@ -94,8 +119,12 @@ class BusinessASREngine:
         # Active meeting languages
         self.active_languages: Set[str] = set(initial_languages) if initial_languages else {"ja", "en"}
 
-        # Initialize baseline Japanese ASR
+        # Initialize Japanese ASR (baseline ReazonSpeech + optional Haas-ja dialogue if selected & installed)
         self._init_reazon()
+        if self.ja_model == self.JA_MODEL_HAAS_DIALOGUE:
+            if not self._init_haas_ja():
+                print("[ASR] Falling back to ReazonSpeech because Haas-ja dialogue model is unavailable.")
+                self.ja_model = self.JA_MODEL_REAZON
 
         # Synchronize model loading with active languages
         self.sync_active_models()
@@ -194,6 +223,51 @@ class BusinessASREngine:
             self.recognizer = rec
             print("[ASR] [Loaded] ReazonSpeech INT8 Zipformer (Japanese)")
             self._upgrade_to_npu("reazon", "recognizer")
+
+    def _init_haas_ja(self) -> bool:
+        """Initialize optional Haas-ja-v1.0-dialogue (quantized ONNX) OfflineRecognizer for Japanese."""
+        if self.haas_ja_recognizer is not None:
+            return True
+        if not self.is_haas_ja_installed(self.models_dir):
+            return False
+        haas_dir = self.models_dir / self.HAAS_JA_DIRNAME
+        try:
+            self.haas_ja_recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
+                encoder=str(haas_dir / "encoder.quantized.onnx"),
+                decoder=str(haas_dir / "decoder.onnx"),
+                joiner=str(haas_dir / "joiner.onnx"),
+                tokens=str(haas_dir / "tokens.txt"),
+                num_threads=self.threads,
+                model_type="nemo_transducer",
+                feature_dim=128,
+                decoding_method="greedy_search",
+            )
+            print("[ASR] [Loaded] Haas-ja-v1.0-dialogue (Japanese Dialogue INT8+4bit)")
+            return True
+        except Exception as exc:
+            print(f"[ASR] Failed to initialize Haas-ja-v1.0-dialogue recognizer: {exc}")
+            self.haas_ja_recognizer = None
+            return False
+
+    def _unload_haas_ja(self) -> None:
+        """Release optional Haas-ja recognizer from RAM."""
+        if self.haas_ja_recognizer is not None:
+            self.haas_ja_recognizer = None
+            gc.collect()
+            print("[ASR] [Unloaded] Haas-ja-v1.0-dialogue (freed RAM)")
+
+    def set_ja_model(self, model_name: str) -> bool:
+        """Switch active Japanese ASR backend between 'reazon' and 'haas_ja_dialogue'."""
+        target = model_name if model_name in (self.JA_MODEL_REAZON, self.JA_MODEL_HAAS_DIALOGUE) else self.JA_MODEL_REAZON
+        if target == self.JA_MODEL_HAAS_DIALOGUE:
+            if self._init_haas_ja():
+                self.ja_model = self.JA_MODEL_HAAS_DIALOGUE
+                return True
+            self.ja_model = self.JA_MODEL_REAZON
+            return False
+        self.ja_model = self.JA_MODEL_REAZON
+        self._unload_haas_ja()
+        return True
 
     def _create_parakeet_recognizer(self) -> Optional[sherpa_onnx.OfflineRecognizer]:
         """Create a new CPU Parakeet TDT OfflineRecognizer instance."""
@@ -509,8 +583,31 @@ class BusinessASREngine:
         """Return True if at least one recognizer is loaded and ready."""
         return any(
             r is not None
-            for r in (self.recognizer, self.parakeet_recognizer, self.zh_recognizer, self.ko_recognizer)
+            for r in (
+                self.recognizer,
+                self.haas_ja_recognizer,
+                self.parakeet_recognizer,
+                self.zh_recognizer,
+                self.ko_recognizer,
+            )
         )
+
+    def _has_japanese_recognizer(self) -> bool:
+        """Return True if either the selected Japanese recognizer or ReazonSpeech fallback is ready."""
+        if self.ja_model == self.JA_MODEL_HAAS_DIALOGUE and self.haas_ja_recognizer is not None:
+            return True
+        return self.recognizer is not None
+
+    def _decode_japanese(self, pcm_16k_mono: np.ndarray) -> str:
+        """Decode Japanese audio using Haas-ja-v1.0-dialogue (when active) or ReazonSpeech."""
+        if self.ja_model == self.JA_MODEL_HAAS_DIALOGUE and self.haas_ja_recognizer is not None:
+            txt = self._decode_slot("haas_ja", "haas_ja_recognizer", pcm_16k_mono)
+            if txt:
+                return txt
+            return ""
+        if self.recognizer is not None:
+            return self._decode_slot("reazon", "recognizer", pcm_16k_mono)
+        return ""
 
     # --------------------------------------------------------------------------
     # Audio Transcription Pipeline
@@ -560,8 +657,8 @@ class BusinessASREngine:
                 if raw_text:
                     self.last_detected_lang = "ko"
 
-            elif effective_hint == "ja" and self.recognizer:
-                raw_text = self._decode_slot("reazon", "recognizer", pcm_16k_mono)
+            elif effective_hint == "ja" and self._has_japanese_recognizer():
+                raw_text = self._decode_japanese(pcm_16k_mono)
                 if raw_text:
                     self.last_detected_lang = "ja"
 
@@ -599,8 +696,8 @@ class BusinessASREngine:
 
                 if not raw_text:
                     t_rz = ""
-                    if self.recognizer and "ja" in self.active_languages:
-                        t_rz = self._decode_slot("reazon", "recognizer", pcm_16k_mono)
+                    if self._has_japanese_recognizer() and "ja" in self.active_languages:
+                        t_rz = self._decode_japanese(pcm_16k_mono)
 
                     has_kana = bool(re.search(r"[\u3040-\u309F\u30A0-\u30FF]", t_rz))
                     latin_cnt = len(re.findall(r"[A-Za-z]", t_rz))
@@ -611,7 +708,7 @@ class BusinessASREngine:
                         self.last_detected_lang = "ja"
                     elif t_rz and (has_kana or ("zh" not in self.active_languages and cjk_cnt > 0 and cjk_cnt >= latin_cnt)):
                         # When both ja and zh are active (without Nemotron hint), check Moonshine-zh
-                        # if Reazon output is short or ambiguous so Chinese isn't misrouted to ja.
+                        # if Japanese output is short or ambiguous so Chinese isn't misrouted to ja.
                         if "zh" in self.active_languages and self.zh_recognizer and len(t_rz) < 20:
                             zh_text = self._decode_slot("zh", "zh_recognizer", pcm_16k_mono)
                             zh_hanzi = len(re.findall(r"[\u4E00-\u9FFF]", zh_text))
@@ -644,10 +741,10 @@ class BusinessASREngine:
                         self.last_detected_lang = "ja"
 
         # ----------------------------------------------------------------------
-        # Strategy C: Standard Fallback (ReazonSpeech)
+        # Strategy C: Standard Fallback (Japanese Recognizer)
         # ----------------------------------------------------------------------
-        if not raw_text and self.recognizer:
-            raw_text = self._decode_slot("reazon", "recognizer", pcm_16k_mono)
+        if not raw_text and self._has_japanese_recognizer():
+            raw_text = self._decode_japanese(pcm_16k_mono)
 
         if not raw_text:
             return ""

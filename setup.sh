@@ -31,12 +31,16 @@ export UV_SYSTEM_CERTS="${UV_SYSTEM_CERTS:-true}"
 export PIP_USE_FEATURE="${PIP_USE_FEATURE:-truststore}"
 
 CLI_MODE=false
+WITH_HAAS_JA=false
 CUSTOM_PATH=""
 
 for arg in "$@"; do
     case "$arg" in
         --unattended|--cli)
             CLI_MODE=true
+            ;;
+        --with-haas-ja)
+            WITH_HAAS_JA=true
             ;;
         *)
             if [ -z "$CUSTOM_PATH" ] && [[ "$arg" != -* ]]; then
@@ -119,7 +123,11 @@ uv pip install -r "$INSTALL_PATH/requirements.txt" --python "$INSTALL_PATH/.venv
 
 if [ -f "$INSTALL_PATH/scripts/download_models.py" ]; then
     echo -e "${CYAN}⬇️ Ensuring required AI models...${NC}"
-    "$INSTALL_PATH/.venv/bin/python" "$INSTALL_PATH/scripts/download_models.py" --models-dir "$INSTALL_PATH/models"
+    DL_ARGS=(--models-dir "$INSTALL_PATH/models")
+    if [ "$WITH_HAAS_JA" = "true" ]; then
+        DL_ARGS+=(--with-haas-ja)
+    fi
+    "$INSTALL_PATH/.venv/bin/python" "$INSTALL_PATH/scripts/download_models.py" "${DL_ARGS[@]}"
 fi
 
 DESKTOP="$HOME/Desktop"

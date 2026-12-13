@@ -69,6 +69,15 @@
 * **商用利用**: 許諾（Permitted）
 * **著作権表示**: Copyright 2023 Reazon Holdings, inc.
 
+### ④-opt Haas-ja-v1.0-dialogue (任意追加オプション: 高精度日本語対話 ASR)
+* **ファインチューニング提供元**: 株式会社ディー・エヌ・エー ([dena-ai/Haas-ja-v1.0-dialogue](https://huggingface.co/dena-ai/Haas-ja-v1.0-dialogue))
+* **原モデル提供元**: Third Intelligence ([third-intelligence/Haas-ja-v1.0](https://huggingface.co/third-intelligence/Haas-ja-v1.0))
+* **ONNX 量子化変換提供元**: [mikasa0231/Haas-ja-v1.0-dialogue-onnx-quantized](https://huggingface.co/mikasa0231/Haas-ja-v1.0-dialogue-onnx-quantized)（変換レシピ: [oboroge0/Haas-ja-v1.0-onnx-quantized](https://huggingface.co/oboroge0/Haas-ja-v1.0-onnx-quantized)）
+* **モデル名**: `haas-ja-v1.0-dialogue-onnx-quantized`
+* **ライセンス**: Apache License 2.0（CPU デコード用 KDA シム `conversion/fla_cpu_shim.py` 由来部分: MIT License）
+* **商用利用**: 許諾（Permitted）
+* **著作権表示**: Copyright (c) Third Intelligence / Modified by DeNA Co., Ltd. / Community ONNX conversion by oboroge0 & mikasa0231.
+
 ### ⑤ Meta M2M-100 (100言語相互翻訳) & CTranslate2 変換モデル
 * **原モデル提供元**: Meta AI / Facebook AI Research ([M2M-100](https://github.com/facebookresearch/fairseq/tree/main/examples/m2m_100))
 * **CTranslate2 量子化モデル提供元**: [mojicast/mojicast-m2m100-ct2](https://huggingface.co/mojicast/mojicast-m2m100-ct2)

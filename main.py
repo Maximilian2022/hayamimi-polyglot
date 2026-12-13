@@ -346,13 +346,14 @@ def find_models_dir() -> Path:
     return _HERE / "models"
 
 
-def _read_initial_config() -> tuple[List[str], bool]:
-    """Read initial languages and high_accuracy_mode from config before loading heavy ASR models."""
+def _read_initial_config() -> tuple[List[str], bool, str]:
+    """Read initial languages, high_accuracy_mode, and ja_model from config before loading heavy ASR models."""
     cfg_path = _HERE / "config.json"
     if not cfg_path.is_file():
         cfg_path = _HERE / "config.default.json"
     langs = ["ja", "en"]
     high_acc = True
+    ja_model = "reazon"
     if cfg_path.is_file():
         try:
             with open(cfg_path, "r", encoding="utf-8") as f:
@@ -360,10 +361,14 @@ def _read_initial_config() -> tuple[List[str], bool]:
             saved_langs = data.get("audio", {}).get("selected_languages")
             if isinstance(saved_langs, list) and saved_langs:
                 langs = [str(x) for x in saved_langs[:5]]
-            high_acc = bool(data.get("asr", {}).get("high_accuracy_mode", True))
+            asr_data = data.get("asr", {})
+            high_acc = bool(asr_data.get("high_accuracy_mode", True))
+            ja_val = str(asr_data.get("ja_model", "reazon"))
+            if ja_val in ("reazon", "haas_ja_dialogue"):
+                ja_model = ja_val
         except Exception:
             pass
-    return langs, high_acc
+    return langs, high_acc, ja_model
 
 
 def _read_device_config() -> str:
@@ -434,7 +439,7 @@ def main():
     models_dir = find_models_dir()
     print(f"[Init] Using Models Directory: {models_dir}")
 
-    initial_langs, initial_high_acc = _read_initial_config()
+    initial_langs, initial_high_acc, initial_ja_model = _read_initial_config()
     device = _read_device_config()
 
     # Optional NPU add-on: extract anything dropped into addons/ (background, never blocks CPU mode).
@@ -472,6 +477,7 @@ def main():
         high_accuracy_mode=initial_high_acc,
         dictionary=dictionary,
         device=device,
+        ja_model=initial_ja_model,
     )
 
     print("[Init] Loading Local Translator...")
@@ -536,6 +542,15 @@ def main():
         print(f"[ASR] High Accuracy Mode set to: {enabled}")
 
     panel.high_accuracy_toggled.connect(on_high_acc_changed)
+
+    def on_ja_model_changed(ja_model: str):
+        ok = asr_engine.set_ja_model(ja_model)
+        if not ok and ja_model == "haas_ja_dialogue":
+            panel.status_warning.emit("Haas-ja 対話モデルを読み込めませんでした。ReazonSpeech で継続します。")
+        else:
+            print(f"[ASR] Japanese model switched to: {asr_engine.ja_model}")
+
+    panel.ja_model_changed.connect(on_ja_model_changed)
 
     def on_start_meeting():
         nonlocal capture

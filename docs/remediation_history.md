@@ -921,3 +921,25 @@
      - `main.py` 起動時に `zh` / `ko` が選択済みかつ新モデル未取得の場合に明確な警告バナーを表示するよう追加（旧 `v1.0.3` 以下のアプリ内アップデータ経由からの移行ユーザーへの案内強化）。
   4. **リリースバージョン更新 (`version.txt`, `config.default.json`)**:
      - `1.0.3` ➔ `1.0.4` へ更新。
+
+
+## 44. DeNA 日本語対話 ASR 3モデルの検証と `Haas-ja-v1.0-dialogue` 任意オプション統合
+- **背景・検証内容**:
+  - `dena-ai/nemotron-3.5-asr-streaming-0.6b-ja-dialogue`（OpenMDW-1.1 / 漢数字出力 / CPU RTF ~0.10）、`dena-ai/parakeet-tdt_ctc-0.6b-ja-dialogue`（CC-BY-4.0 / 未ONNX化 / CPU RTF ~0.04）、`dena-ai/Haas-ja-v1.0-dialogue`（Apache-2.0 / ONNX 量子化済み約 459MB）を比較検証。
+  - ポータブル版 ZIP の 2 GiB 上限および低 RAM 維持のため、標準モデル（`ReazonSpeech Zipformer INT8`, 70MB, RAM +163MB, RTF 0.016）は置き換えず、最も精度・雑音耐性・導入性に優れた `Haas-ja-v1.0-dialogue`（量子化 ONNX）を**任意追加オプション**として採用。
+- **実機 A/B ベンチマーク結果 (`sherpa-onnx==2.0.1`, CPU 2スレッド)**:
+  - ロード `1.92s`、RAM `+535.0 MB`、推論速度 RTF `0.061〜0.063`（約16倍速）、雑音のみ音声（4種類）での幻聴 `0/4`、`network_isolation_guard` 下で外部通信 0 回を確認。句読点付与、口語（「聞こえてますか?」等）、漢字変換（「機械」「測ります」）で顕著な改善を確認。
+- **実施内容**:
+  1. **ダウンロード機構 (`scripts/download_models.py`)**:
+     - `ensure_haas_ja_model()` と `--with-haas-ja` オプション（既定 OFF）を追加。GitHub Releases（`hayamimi-polyglot-ja-haas-dialogue-v1.0-onnx.zip`、zip-slip 保護展開付き）を優先探索し、未公開または失敗時は Hugging Face ミラー（`mikasa0231/Haas-ja-v1.0-dialogue-onnx-quantized`）へ自動フォールバック。
+  2. **ASR エンジン & 動的切替 (`core/asr_engine.py`, `main.py`, `config.default.json`)**:
+     - `ja_model`（`"reazon"` | `"haas_ja_dialogue"`）に対応し、`_decode_japanese()` へ統合。未導入時は自動で `ReazonSpeech` にフォールバックし、`"reazon"` への切替時は `haas_ja_recognizer` を解放して `gc.collect()` でメモリ返還。
+  3. **UI・インストーラー統合 (`ui/control_panel.py`, `installer_gui.py`, `setup.ps1`, `setup.sh`)**:
+     - コントロールパネルに「🇯🇵 日本語モデル」ドロップダウンを追加（未導入時に選択した場合は追加取得手順を案内）。
+     - `installer_gui.py` に任意チェックボックス（既定 OFF、導入済みなら自動 ON）、`setup.ps1`（純粋 7-bit ASCII 維持）に `-WithHaasJa`、`setup.sh`（LF 維持）に `--with-haas-ja` を追加。
+  4. **ライセンス・テスト整備 (`Third_Party_Notices.md`, `test_polyglot_suite.py`)**:
+     - DeNA Co., Ltd. / Third Intelligence（Apache-2.0）および ONNX 変換（`oboroge0` / `mikasa0231`）のライセンス帰属を追記。
+     - `test_polyglot_suite.py` に任意モデル導入時の `Haas-ja-v1.0-dialogue` 認識＆`network_isolation_guard`＆動的切替検証を追加。
+  5. **リリースバージョン更新と任意モデル ZIP 公開 (`version.txt`, `config.default.json`, GitHub Release `v1.0.5`)**:
+     - `version.txt` および `config.default.json` を `1.0.5` に更新（NPU アドオン互換性維持のため `core/npu/addon_min_app.txt` は `1.0.2` を維持）。
+     - GitHub Release `v1.0.5` に `hayamimi-polyglot-ja-haas-dialogue-v1.0-onnx.zip` を公開し、`scripts/download_models.py --with-haas-ja` から優先取得できるよう整備。
