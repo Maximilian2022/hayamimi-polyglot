@@ -35,7 +35,7 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-          - os: macos-latest
+          - os: macos-15
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -133,7 +133,7 @@ jobs:
           - os: windows-latest
             os_suffix: windows
             build_script: scripts/build_portable_win.py
-          - os: macos-latest
+          - os: macos-15
             os_suffix: macos
             build_script: scripts/build_portable_mac.py
     runs-on: ${{ matrix.os }}

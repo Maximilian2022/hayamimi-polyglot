@@ -991,3 +991,5 @@
   3. [config.default.json](file:///e:/hayamimi-polyglot/config.default.json)・[installer_gui.py](file:///e:/hayamimi-polyglot/installer_gui.py)・[scripts/build_portable_win.py](file:///e:/hayamimi-polyglot/scripts/build_portable_win.py)・[scripts/build_portable_mac.py](file:///e:/hayamimi-polyglot/scripts/build_portable_mac.py)・CI キャッシュ（`models-int8-full-v3`）・[test_polyglot_suite.py](file:///e:/hayamimi-polyglot/test_polyglot_suite.py)・関連ドキュメント一式を更新。
   4. **リリースバージョン更新 (`version.txt`, `config.default.json`, GitHub Release `v1.0.7`)**:
      - `version.txt` および `config.default.json` を `1.0.7` に更新（`core/npu/addon_min_app.txt` は `1.0.2` を維持）。
+  5. **macOS CI ランナーの指定更新 (`.github/workflows/ci-release-portable.yml`)**:
+     - `macos-latest`（`macos-26`）プールの混雑による 15 分キュータイムアウト回避のため、ARM64 現役プールの `macos-15` に切り替え。
