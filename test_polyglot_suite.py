@@ -185,6 +185,7 @@ def test_vad():
     print("\n[TEST 2/8] Testing Silero VAD (Voice Activity Detection & Hysteresis)...")
     models_dir = find_models_dir()
     vad = SileroVAD(models_dir=models_dir)
+    assert vad._use_state_api is True, "Expected Silero VAD v6.3/v5 state-based model"
 
     wav_path = models_dir / "sherpa-onnx-zipformer-ja-en-reazonspeech-2025-01-17" / "test_wavs" / "test_ja_1.wav"
     data, sr = sf.read(str(wav_path))
@@ -195,10 +196,21 @@ def test_vad():
     is_speech = vad.is_speech(chunk_512)
     print("  -> VAD speech detection status on first frame:", is_speech)
 
-    # Verify pure silence returns False
+    vad.reset()
+    n_chunks = len(data) // 512
+    speech_frames = sum(
+        1
+        for i in range(n_chunks)
+        if vad.is_speech(data[i * 512 : (i + 1) * 512].astype(np.float32))
+    )
+    print(f"  -> VAD detected {speech_frames}/{n_chunks} speech frames in test_ja_1.wav")
+    assert speech_frames > 0, "Expected non-zero speech frames in test_ja_1.wav"
+
+    # Verify pure silence returns False across consecutive chunks
     vad.reset()
     silence = np.zeros(512, dtype=np.float32)
-    assert vad.is_speech(silence) is False, "Silence must not trigger VAD"
+    for _ in range(10):
+        assert vad.is_speech(silence) is False, "Silence must not trigger VAD"
     print("  [PASS] Silero VAD verified.")
 
 
@@ -340,9 +352,12 @@ def test_lazy_loading_and_memory():
 
 
 def test_7_languages_translation():
-    print("\n[TEST 6/9] Testing 7 Languages Multilingual Translation (M2M-100 & FuguMT, with Network Isolation Guard)...")
+    print("\n[TEST 6/9] Testing 7 Languages Multilingual Translation (SMaLL-100 & FuguMT, with Network Isolation Guard)...")
     models_dir = find_models_dir()
     translator = LocalTranslator(models_dir=models_dir)
+    assert translator._multilingual_backend == "small100", (
+        f"Expected small100 backend, got {translator._multilingual_backend}"
+    )
 
     with network_isolation_guard():
         # 1. Specialized FuguMT ja -> en (check EOS fix: no repetition hallucination on short phrases)
@@ -356,28 +371,29 @@ def test_7_languages_translation():
         print("  -> [ja -> en short] (FuguMT):", short_en)
         assert len(short_en) > 0 and len(short_en.split()) < 20, f"Unexpected repetition in FuguMT output: {short_en}"
 
-        # 2. Universal M2M-100 to Japanese
+        # 2. Universal SMaLL-100 to Japanese
         test_cases = [
             ("en", "We are pleased to announce our quarterly business growth.", "ja"),
             ("zh", "开饭时间早上9点至下午5点。", "ja"),
             ("ko", "조금만 생각을 하면서 살면 훨씬 편할 거야.", "ja"),
             ("fr", "Ne vous demandez pas ce que votre pays peut faire pour vous.", "ja"),
-            ("de", "Alles hat ein Ende, nur die Wurst zwei.", "ja"),
+            ("de", "Alles hat ein Ende, nur die Wurst hat zwei.", "ja"),
             ("es", "No preguntes que puede hacer tu país por ti.", "ja"),
         ]
 
         for src_l, text, tgt_l in test_cases:
             res = translator.translate(text, src_lang=src_l, tgt_lang=tgt_l)
-            print(f"  -> [{src_l} -> {tgt_l}] (M2M-100): {res}")
+            print(f"  -> [{src_l} -> {tgt_l}] (SMaLL-100): {res}")
             assert len(res) > 0, f"Translation failed for {src_l} -> {tgt_l}"
 
         # 3. Japanese to Asian languages
         zh_res = translator.translate("本日のアジェンダを確認します。", src_lang="ja", tgt_lang="zh")
         ko_res = translator.translate("本日のアジェンダを確認します。", src_lang="ja", tgt_lang="ko")
-        print("  -> [ja -> zh] (M2M-100):", zh_res)
-        print("  -> [ja -> ko] (M2M-100):", ko_res)
+        print("  -> [ja -> zh] (SMaLL-100):", zh_res)
+        print("  -> [ja -> ko] (SMaLL-100):", ko_res)
+        assert len(zh_res) > 0 and len(ko_res) > 0, "ja -> zh/ko translation must return non-empty text"
 
-        # 4. B5 / P2: Staged multicast async (FuguMT en delivered first, then M2M batch) & cancel_pending
+        # 4. B5 / P2: Staged multicast async (FuguMT en delivered first, then SMaLL-100 batch) & cancel_pending
         import threading
         staged_events = []
         done_ev = threading.Event()

@@ -1,7 +1,7 @@
 """
 Hayamimi For Business - Local Realtime Multilingual Translation Engine.
-Supports multilingual bidirectional translation via M2M-100 (418M INT8),
-plus FuguMT for Japanese -> English.
+Supports multilingual bidirectional translation via SMaLL-100 (330M INT8,
+distilled from M2M-100) with legacy M2M-100 fallback, plus FuguMT for Japanese -> English.
 Runs offline with no external network requests during runtime.
 """
 
@@ -42,7 +42,7 @@ class LocalTranslator:
                 Path("models"),
             ]
             for c in candidates:
-                if c.is_dir() and (c / "mojicast-m2m100-ct2").is_dir():
+                if c.is_dir() and ((c / "small100-ct2-int8").is_dir() or (c / "mojicast-m2m100-ct2").is_dir()):
                     models_dir = c
                     break
 
@@ -58,9 +58,10 @@ class LocalTranslator:
         self._fugumt_source_sp: Optional[spm.SentencePieceProcessor] = None
         self._fugumt_target_sp: Optional[spm.SentencePieceProcessor] = None
 
-        # 2. M2M-100 (Multilingual bidirectional)
+        # 2. SMaLL-100 / M2M-100 (Multilingual bidirectional)
         self._m2m_translator: Optional[ctranslate2.Translator] = None
         self._m2m_sp: Optional[spm.SentencePieceProcessor] = None
+        self._multilingual_backend: str = ""
 
         self._load_models()
         self._worker_thread = threading.Thread(
@@ -91,9 +92,28 @@ class LocalTranslator:
             except Exception as exc:
                 print(f"[Translator] Failed to load FuguMT model: {exc}")
 
-        # 2. M2M-100 (Any-to-Any)
+        # 2. Multilingual Any-to-Any: prefer SMaLL-100 INT8, fallback to legacy M2M-100
+        small100_dir = self.models_dir / "small100-ct2-int8"
         m2m_dir = self.models_dir / "mojicast-m2m100-ct2"
-        if m2m_dir.is_dir():
+        if small100_dir.is_dir():
+            try:
+                self._m2m_translator = ctranslate2.Translator(
+                    str(small100_dir),
+                    device="cpu",
+                    compute_type="int8",
+                    inter_threads=1,
+                    intra_threads=2,
+                )
+                sp_model = small100_dir / "sentencepiece.bpe.model"
+                if not sp_model.is_file():
+                    sp_model = small100_dir / "sentencepiece.model"
+                if sp_model.is_file():
+                    with open(sp_model, "rb") as f:
+                        self._m2m_sp = spm.SentencePieceProcessor(model_proto=f.read())
+                self._multilingual_backend = "small100"
+            except Exception as exc:
+                print(f"[Translator] Failed to load SMaLL-100 model: {exc}")
+        elif m2m_dir.is_dir():
             try:
                 self._m2m_translator = ctranslate2.Translator(
                     str(m2m_dir),
@@ -106,6 +126,7 @@ class LocalTranslator:
                 if sp_model.is_file():
                     with open(sp_model, "rb") as f:
                         self._m2m_sp = spm.SentencePieceProcessor(model_proto=f.read())
+                self._multilingual_backend = "m2m100"
             except Exception as exc:
                 print(f"[Translator] Failed to load M2M-100 model: {exc}")
 
@@ -133,18 +154,27 @@ class LocalTranslator:
             except Exception:
                 pass
 
-        # Universal M2M-100 translation
+        # Universal SMaLL-100 / M2M-100 translation
         if self._m2m_translator and self._m2m_sp:
             try:
                 pieces = self._m2m_sp.encode_as_pieces(text)
-                tokens = [f"__{src_lang}__"] + pieces + ["</s>"]
-                results = self._m2m_translator.translate_batch(
-                    [tokens],
-                    target_prefix=[[f"__{tgt_lang}__"]],
-                    beam_size=1,
-                    no_repeat_ngram_size=3,
-                    max_decoding_length=150,
-                )
+                if self._multilingual_backend == "small100":
+                    tokens = [f"__{tgt_lang}__"] + pieces + ["</s>"]
+                    results = self._m2m_translator.translate_batch(
+                        [tokens],
+                        beam_size=3,
+                        no_repeat_ngram_size=3,
+                        max_decoding_length=150,
+                    )
+                else:
+                    tokens = [f"__{src_lang}__"] + pieces + ["</s>"]
+                    results = self._m2m_translator.translate_batch(
+                        [tokens],
+                        target_prefix=[[f"__{tgt_lang}__"]],
+                        beam_size=1,
+                        no_repeat_ngram_size=3,
+                        max_decoding_length=150,
+                    )
                 output_tokens = results[0].hypotheses[0]
                 if output_tokens and output_tokens[0] == f"__{tgt_lang}__":
                     output_tokens = output_tokens[1:]
@@ -264,18 +294,25 @@ class LocalTranslator:
         if self._m2m_translator and self._m2m_sp:
             try:
                 pieces = self._m2m_sp.encode_as_pieces(text)
-                src_tokens = [f"__{src_lang}__"] + pieces + ["</s>"]
-
-                batch_tokens = [src_tokens] * len(m2m_targets)
-                target_prefixes = [[f"__{tgt}__"] for tgt in m2m_targets]
-
-                batch_results = self._m2m_translator.translate_batch(
-                    batch_tokens,
-                    target_prefix=target_prefixes,
-                    beam_size=1,
-                    no_repeat_ngram_size=3,
-                    max_decoding_length=150,
-                )
+                if self._multilingual_backend == "small100":
+                    batch_tokens = [[f"__{tgt}__"] + pieces + ["</s>"] for tgt in m2m_targets]
+                    batch_results = self._m2m_translator.translate_batch(
+                        batch_tokens,
+                        beam_size=3,
+                        no_repeat_ngram_size=3,
+                        max_decoding_length=150,
+                    )
+                else:
+                    src_tokens = [f"__{src_lang}__"] + pieces + ["</s>"]
+                    batch_tokens = [src_tokens] * len(m2m_targets)
+                    target_prefixes = [[f"__{tgt}__"] for tgt in m2m_targets]
+                    batch_results = self._m2m_translator.translate_batch(
+                        batch_tokens,
+                        target_prefix=target_prefixes,
+                        beam_size=1,
+                        no_repeat_ngram_size=3,
+                        max_decoding_length=150,
+                    )
 
                 for tgt, res_item in zip(m2m_targets, batch_results):
                     if res_item.hypotheses:

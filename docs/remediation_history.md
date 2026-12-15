@@ -972,3 +972,22 @@
 - **実施内容 (`.github/workflows/ci-release-portable.yml`, `docs/memory.md`)**:
   - `build-and-release` ジョブ（`matrix.os_suffix == 'windows'` かつ非 PR 時）の末尾に `Ensure Optional Haas-ja-dialogue Model Asset on GitHub Release` ステップを追加。
   - 当該バージョンタグに `hayamimi-polyglot-ja-haas-dialogue-v1.0-onnx.zip` が未添付の場合、直近 20 リリースから同アセットを探索して相対一時ディレクトリ（`_haas_asset_tmp`）経由で自動アップロードする。
+
+
+## 47. Silero VAD v6.3 (`silero_vad_16k_op15.onnx`) へのアップグレード
+- **背景**: 現行の Silero VAD v4 (628 KB) と最新の Silero VAD v6.3 (`silero_vad_16k_op15.onnx`, 1.19 MB, MIT) を実機ベンチマーク比較した結果、v6.3 ではロード時間がほぼ半減（49.3 ms ➔ 26.7 ms）、チャンク推論も約 13% 高速化し、雑音環境（SNR 10 dB）での発話終端の残響引きずり（`tail_hang`）が 6/31 chunks ➔ 0/31 chunks へ大幅改善することを確認。
+- **実施内容**:
+  1. [core/vad.py](file:///e:/hayamimi-polyglot/core/vad.py): `state (2, 1, 128)`・64 サンプル文脈連結 `(1, 576)` 入力・スカラー `sr` に対応する v5/v6 推論パスを追加し、既存の v4 (`h/c`) モデルに対する後方互換も自動判定で維持。
+  2. [scripts/download_models.py](file:///e:/hayamimi-polyglot/scripts/download_models.py): `SILERO_VAD_URL` を `snakers4/silero-vad` `v6.3` の `silero_vad_16k_op15.onnx` へ更新し、既存の 1 MB 未満の旧 v4 `silero_vad.onnx` を検出した際は自動差し替えするように実装。
+  3. [test_polyglot_suite.py](file:///e:/hayamimi-polyglot/test_polyglot_suite.py)・[Third_Party_Notices.md](file:///e:/hayamimi-polyglot/Third_Party_Notices.md)・[docs/memory.md](file:///e:/hayamimi-polyglot/docs/memory.md): `test_vad()` に `_use_state_api`・実発話検知・連続無音検証を追加し、ドキュメントを更新。
+
+
+## 48. SMaLL-100 INT8 への翻訳モデル刷新 ＆ Silero VAD v5.1.2 vs v6.3 比較判定
+- **Silero VAD 判定 (`v5.1.2` vs `v6.3 16k_op15`)**:
+  - 多角実機比較の結果、`v6.3 (16k_op15)` は `v5.1.2` 比でサイズ半減（1.19 MB vs 2.22 MB）、ロード時間約 1/9（6.7 ms vs 62.3 ms）、推論高速（0.0889 ms vs 0.1143 ms）、日本語（通常 38.7% / 小声 -18dB 38.7% / SNR 10dB 39.2%）で上回り、低周波ハム一瞬反応（2/156ch=64ms）も後段最小発話長チェックで除去されるため `v6.3 (16k_op15)` 維持と判定。
+- **SMaLL-100 INT8 置き換え実施内容**:
+  1. [core/translator.py](file:///e:/hayamimi-polyglot/core/translator.py): `models/small100-ct2-int8`（MIT, 330M INT8, `sentencepiece.bpe.model`）を優先ロードし、`[f"__{tgt}__"] + pieces + ["</s>"]`・`beam_size=3`（`target_prefix` なし）で推論・バッチ翻訳するよう刷新（旧 `mojicast-m2m100-ct2` への後方互換フォールバック維持）。
+  2. [scripts/download_models.py](file:///e:/hayamimi-polyglot/scripts/download_models.py): `solavr/small100-ctranslate2-int8` からの自動取得および旧 `mojicast-m2m100-ct2` の自動クリーンアップを実装。
+  3. [config.default.json](file:///e:/hayamimi-polyglot/config.default.json)・[installer_gui.py](file:///e:/hayamimi-polyglot/installer_gui.py)・[scripts/build_portable_win.py](file:///e:/hayamimi-polyglot/scripts/build_portable_win.py)・[scripts/build_portable_mac.py](file:///e:/hayamimi-polyglot/scripts/build_portable_mac.py)・CI キャッシュ（`models-int8-full-v3`）・[test_polyglot_suite.py](file:///e:/hayamimi-polyglot/test_polyglot_suite.py)・関連ドキュメント一式を更新。
+  4. **リリースバージョン更新 (`version.txt`, `config.default.json`, GitHub Release `v1.0.7`)**:
+     - `version.txt` および `config.default.json` を `1.0.7` に更新（`core/npu/addon_min_app.txt` は `1.0.2` を維持）。

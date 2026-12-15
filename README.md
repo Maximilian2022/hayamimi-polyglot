@@ -6,7 +6,7 @@
 [![Offline Pipeline](https://img.shields.io/badge/Inference-Local%20Offline-brightgreen.svg)]()
 
 > [!NOTE]
-> **Hayamimi Polyglot** は、[oboroge0/hayamimi](https://github.com/oboroge0/hayamimi) をベースに、主要 7 言語（日・英・中・韓・仏・独・西）の音声認識（ASR）、Meta M2M-100 による同時並行翻訳（NMT）、4段オーディオ DSP 前処理チェーン、遅延ロード（オンデマンド起動）、およびクロスプラットフォーム GUI インストーラー等を拡張した派生プロジェクト（Fork）です。
+> **Hayamimi Polyglot** は、[oboroge0/hayamimi](https://github.com/oboroge0/hayamimi) をベースに、主要 7 言語（日・英・中・韓・仏・独・西）の音声認識（ASR）、SMaLL-100 (330M INT8) による同時並行翻訳（NMT）、4段オーディオ DSP 前処理チェーン、遅延ロード（オンデマンド起動）、およびクロスプラットフォーム GUI インストーラー等を拡張した派生プロジェクト（Fork）です。
 
 **ローカル動作・低遅延・プライバシー配慮型の多言語ビジネス会議向けリアルタイム同時通訳支援システム**
 
@@ -32,7 +32,7 @@
 1. **最大5言語の相互並行通訳（マルチキャスト翻訳）**:
    - 会議参加言語（日本語 🇯🇵, 英語 🇺🇸, 中国語 🇨🇳, 韓国語 🇰🇷, 仏語 🇫🇷, 独語 🇩🇪, 西語 🇪🇸）を自由に選択できます。
    - 発言が認識されると、選択された他の言語（最大4言語）へ並行して翻訳され、字幕に同時表示されます。
-   - Meta M2M-100 (418M INT8) および FuguMT (日英特化) を内蔵しています。
+   - SMaLL-100 (330M INT8) および FuguMT (日英特化) を内蔵しています。
 
 2. **4段オーディオ DSP 前処理チェーン**:
    - 音声が ASR（音声認識）エンジンに届く前段で、放送音声処理に準じた 4 段階のデジタル信号処理（DSP）をリアルタイムに適用します：
@@ -78,7 +78,7 @@ flowchart TD
         VAD --> DSP["4段オーディオ DSP チェーン\n(Gate ➔ Mid-EQ ➔ De-Esser ➔ AGC Comp)"]
         DSP --> ASR["ASR Engine (INT8 CPU)\nReazonSpeech / Parakeet v3 / Moonshine Zh / Nemotron 3.5"]
         DictEngine["ビジネス辞書 & Instant Hotwords\n(SudachiPy 形態素・音韻後処理)"] -.->|用語・読み補正| ASR
-        ASR -->|文末確定| NMT["マルチキャスト翻訳 (CTranslate2 INT8)\nFuguMT (ja->en) & M2M-100"]
+        ASR -->|文末確定| NMT["マルチキャスト翻訳 (CTranslate2 INT8)\nFuguMT (ja->en) & SMaLL-100"]
     end
 
     subgraph Presentation_Layer["UI・表示レイヤー"]

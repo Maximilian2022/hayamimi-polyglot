@@ -415,16 +415,16 @@ def main() -> None:
     dst_models.mkdir(parents=True, exist_ok=True)
     print(f"  -> Packaging INT8 models from {src_models}...")
 
-    # FuguMT & M2M-100
+    # FuguMT & SMaLL-100
     if (src_models / "mojicast-fugumt-ja-en-ct2").exists():
         shutil.copytree(
             src_models / "mojicast-fugumt-ja-en-ct2",
             dst_models / "mojicast-fugumt-ja-en-ct2",
         )
-    if (src_models / "mojicast-m2m100-ct2").exists():
+    if (src_models / "small100-ct2-int8").exists():
         shutil.copytree(
-            src_models / "mojicast-m2m100-ct2",
-            dst_models / "mojicast-m2m100-ct2",
+            src_models / "small100-ct2-int8",
+            dst_models / "small100-ct2-int8",
         )
     # Parakeet v3 INT8 (only runtime files, skip test_wavs)
     pk_src = src_models / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"

@@ -1,6 +1,6 @@
 {
   "app_name": "Hayamimi Polyglot",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "network": {
     "host": "127.0.0.1",
     "port": 8844,
@@ -27,7 +27,7 @@
     ],
     "max_concurrent_languages": 5,
     "models": {
-      "multilingual": "mojicast-m2m100-ct2",
+      "multilingual": "small100-ct2-int8",
       "fast_ja_en": "mojicast-fugumt-ja-en-ct2"
     }
   },

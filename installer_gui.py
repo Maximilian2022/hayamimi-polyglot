@@ -386,7 +386,7 @@ class InstallWorker(QThread):
                 local_model_names = [
                     "sherpa-onnx-zipformer-ja-en-reazonspeech-2025-01-17",
                     "silero_vad.onnx",
-                    "mojicast-m2m100-ct2",
+                    "small100-ct2-int8",
                     "mojicast-fugumt-ja-en-ct2",
                     "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
                     "moonshine-streaming-tiny-zh-onnx",
@@ -576,7 +576,7 @@ class InstallerWindow(QMainWindow):
         self.chk_base = QCheckBox("📦 基本モデル構成 (必須・約 800MB)")
         self.chk_base.setChecked(True)
         self.chk_base.setEnabled(False)
-        lbl_base_sub = QLabel("  • 日本語 ASR (ReazonSpeech Zipformer) + 音声区間検出 (Silero VAD)\n  • 多言語翻訳 (M2M-100 INT8) + 日英翻訳 (FuguMT)")
+        lbl_base_sub = QLabel("  • 日本語 ASR (ReazonSpeech Zipformer) + 音声区間検出 (Silero VAD)\n  • 多言語翻訳 (SMaLL-100 INT8) + 日英翻訳 (FuguMT)")
         lbl_base_sub.setObjectName("lblSubDisabled")
         group_models_layout.addWidget(self.chk_base)
         group_models_layout.addWidget(lbl_base_sub)

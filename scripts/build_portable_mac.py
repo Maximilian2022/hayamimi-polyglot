@@ -191,10 +191,10 @@ def main() -> None:
             src_models / "mojicast-fugumt-ja-en-ct2",
             dst_models / "mojicast-fugumt-ja-en-ct2",
         )
-    if (src_models / "mojicast-m2m100-ct2").exists():
+    if (src_models / "small100-ct2-int8").exists():
         shutil.copytree(
-            src_models / "mojicast-m2m100-ct2",
-            dst_models / "mojicast-m2m100-ct2",
+            src_models / "small100-ct2-int8",
+            dst_models / "small100-ct2-int8",
         )
     pk_src = src_models / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
     if pk_src.exists():

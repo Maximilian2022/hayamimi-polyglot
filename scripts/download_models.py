@@ -23,6 +23,21 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MODELS_DIR = ROOT / "models"
 GITHUB_REPO = "Maximilian2022/hayamimi-polyglot"
 
+SILERO_VAD_URL = (
+    "https://raw.githubusercontent.com/snakers4/silero-vad/v6.3/src/silero_vad/data/silero_vad_16k_op15.onnx"
+)
+SILERO_VAD_MIN_BYTES = 1_000_000
+
+SMALL100_REPO = "https://huggingface.co/solavr/small100-ctranslate2-int8/resolve/main/"
+SMALL100_FILES = [
+    "LICENSE",
+    "NOTICE",
+    "config.json",
+    "model.bin",
+    "sentencepiece.bpe.model",
+    "shared_vocabulary.json",
+]
+
 HAAS_JA_DIRNAME = "haas-ja-v1.0-dialogue-onnx-quantized"
 HAAS_JA_GITHUB_ASSET = "hayamimi-polyglot-ja-haas-dialogue-v1.0-onnx.zip"
 HAAS_JA_HF_REPO = "https://huggingface.co/mikasa0231/Haas-ja-v1.0-dialogue-onnx-quantized/resolve/main/"
@@ -190,11 +205,13 @@ def ensure_models(
     print("[INFO] Ensuring Required AI Models in:", models_dir)
     print("=" * 60)
 
-    # 1. Silero VAD
+    # 1. Silero VAD v6.3 (16kHz opset15, If-less ONNX, MIT)
     vad_file = models_dir / "silero_vad.onnx"
+    if vad_file.exists() and vad_file.stat().st_size < SILERO_VAD_MIN_BYTES:
+        print(f"[Upgrade] Replacing legacy Silero VAD v4 ({vad_file.stat().st_size:,} B) with v6.3 ...")
+        vad_file.unlink(missing_ok=True)
     if not vad_file.exists():
-        vad_url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
-        download_file(vad_url, vad_file, "Silero VAD ONNX")
+        download_file(SILERO_VAD_URL, vad_file, "Silero VAD v6.3 ONNX (16k op15)")
 
     # 2. ReazonSpeech Zipformer INT8
     rz_dir = models_dir / "sherpa-onnx-zipformer-ja-en-reazonspeech-2025-01-17"
@@ -234,15 +251,19 @@ def ensure_models(
                 print(f"[Cleanup] Removing legacy model directory: {legacy_dir}")
                 shutil.rmtree(legacy_dir, ignore_errors=True)
 
-    # 5. M2M-100 CT2 (Hugging Face)
-    m2m_dir = models_dir / "mojicast-m2m100-ct2"
-    m2m_dir.mkdir(parents=True, exist_ok=True)
-    m2m_files = ["model.bin", "config.json", "shared_vocabulary.json", "sentencepiece.model"]
-    for f in m2m_files:
-        dst = m2m_dir / f
+    # 5. SMaLL-100 CT2 INT8 (Hugging Face, MIT)
+    small100_dir = models_dir / "small100-ct2-int8"
+    small100_dir.mkdir(parents=True, exist_ok=True)
+    for f in SMALL100_FILES:
+        dst = small100_dir / f
         if not dst.exists() or dst.stat().st_size == 0:
-            url = f"https://huggingface.co/ishiki-emo/mojicast-m2m100-ct2/resolve/main/{f}"
-            download_file(url, dst, f"M2M-100 {f}")
+            download_file(SMALL100_REPO + f, dst, f"SMaLL-100 {f}")
+
+    # Remove legacy M2M-100 directory superseded by SMaLL-100
+    legacy_m2m = models_dir / "mojicast-m2m100-ct2"
+    if legacy_m2m.is_dir():
+        print(f"[Cleanup] Removing legacy M2M-100 directory: {legacy_m2m}")
+        shutil.rmtree(legacy_m2m, ignore_errors=True)
 
     # 6. FuguMT CT2 (Hugging Face)
     fugu_dir = models_dir / "mojicast-fugumt-ja-en-ct2"

@@ -17,7 +17,7 @@ hayamimi-polyglot/
 │   ├── asr_engine.py       # ReazonSpeech / Parakeet TDT v3 / Moonshine Zh / Nemotron 3.5 (INT8 ASR)
 │   ├── moonshine_asr.py    # Moonshine v2 5-graph 汎用増分推論ランナー (MIT)
 │   ├── vad.py              # Silero VAD (ONNX, ヒステリシス付き発話区間検出)
-│   ├── translator.py       # CTranslate2 INT8 (M2M-100 多言語相互翻訳 & FuguMT ja->en)
+│   ├── translator.py       # CTranslate2 INT8 (SMaLL-100 多言語相互翻訳 & FuguMT ja->en)
 │   ├── dictionary.py       # Instant Hotwords 抽出 & SudachiPy 形態素・音韻照合後処理エンジン
 │   └── audio/
 │       ├── dsp.py          # 4段オーディオ DSP チェーン (Gate -> Mid-EQ -> De-Esser -> AGC Comp)
@@ -47,7 +47,7 @@ hayamimi-polyglot/
 ├── setup.sh                # macOS 向けセットアップランチャー (LF)
 ├── start.bat / start.sh    # 起動ランチャー
 ├── test_polyglot_suite.py  # 総合検証テストスイート (全8テスト)
-└── version.txt             # セマンティックバージョニング (1.0.6)
+└── version.txt             # セマンティックバージョニング (1.0.7)
 ```
 
 ---
@@ -55,7 +55,7 @@ hayamimi-polyglot/
 ## 2. 主要機能と設計決定事項
 
 ### ① 最大5言語の同時並行相互通訳（マルチキャスト翻訳）
-- **翻訳エンジン**: Meta M2M-100 (418M INT8) ＋ FuguMT (`ja -> en`)。
+- **翻訳エンジン**: SMaLL-100 (330M INT8, `beam_size=3`, 旧 M2M-100 フォールバック付) ＋ FuguMT (`ja -> en`)。
 - **FuguMT EOS トークン明示**: MarianMT 系 CTranslate2 モデルの仕様に合わせ、入力トークン末尾に `+ ["</s>"]` を付与し、`beam_size=1`（Greedy Decoding）で高速かつ繰り返し暴走のない安定した英文翻訳を生成。
 - **マルチキャスト処理**: 1つの発言に対し、UIで選択された残り全言語（最大4言語）へ `translate_batch` により並行翻訳出力。
 
@@ -123,6 +123,10 @@ hayamimi-polyglot/
   - UI 操作時の言語・モデル切替を世代管理付きバックグラウンドスレッド化。
   - `LocalTranslator` を有界キュー（上限 4）・世代キャンセル化＋FuguMT 先行返却化。
   - マイク PortAudio コールバックを `SimpleQueue.put` のみに分離し、長尺発話の 8 秒分割は 6〜8 秒窓内の最小エネルギー点で実施。`asr.threads` / `asr.vad_threshold` 設定読込と手動更新確認ボタン（起動時通信なし）を接続。
+- **Silero VAD v6.3 刷新 (`core/vad.py`, `scripts/download_models.py`, 2026-12-15)**:
+  - `silero_vad_16k_op15.onnx`（v6.3, 1.19 MB, MIT, If ノード 0）を標準採用し、`state (2, 1, 128)` + 64 サンプル文脈連結 `(1, 576)` 入力・スカラー `sr` に対応（旧 v4 `h/c` API への自動フォールバック互換も維持）。`download_models.py` で 1 MB 未満の旧 v4 `silero_vad.onnx` を検出した場合は自動的に v6.3 へアップグレードする。`v5.1.2`（2.22 MB）との実機 A/B 比較（日本語通常・小声 -18dB・SNR 10dB・速度・サイズ・非発話 6 種）の結果、ロード 6.7 ms vs 62.3 ms、推論 0.0889 ms vs 0.1143 ms、日本語検知率ともに上回るため `v6.3 (16k_op15)` を維持判定とした。
+- **SMaLL-100 INT8 移行 (`core/translator.py`, `scripts/download_models.py`, 2026-12-15)**:
+  - 多言語翻訳エンジンを `M2M-100 418M INT8`（473 MB）から `SMaLL-100 INT8`（`solavr/small100-ctranslate2-int8`, MIT, 328 MB, `beam_size=3`）へ置き換え（旧 `mojicast-m2m100-ct2` 存在時は後方互換＆`download_models.py` 実行時に自動削除）。`SMaLL-100` は `[f"__{tgt}__"]` のみを入力先頭に付与し `target_prefix` を使わない仕様で、`intra_threads=2` 実運用条件下でも旧 M2M(`b=1`) より平均約 1.23 倍速（378 ms vs 464 ms）・容量 -145 MB・RAM -150 MB・ロード約 6 倍速を実現。
 
 ### ⑨ 外部通信ゼロ（完全オフライン推論）の機械的自動検証 (Network Isolation Guard)
 - **課題**: 「完全オフライン・外部通信ゼロ」と謳うだけでなく、第三者や情シス部門に対して機械的・客観的にそれを証明・保証する必要がある。

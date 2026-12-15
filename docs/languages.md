@@ -11,13 +11,13 @@ UI（コントロールパネル）で選択可能な主要 7 言語における
 
 | 言語 | 国旗 | 音声聞き取り (ASR) 担当モデル | ASR 推論ランタイム | 翻訳 (NMT) 担当モデル | NMT 推論ランタイム |
 | :--- | :---: | :--- | :--- | :--- | :--- |
-| **日本語** (`ja`) | 🇯🇵 | **ReazonSpeech Zipformer** (+ SudachiPy 後処理) | sherpa-onnx (CPU) / OpenVINO (NPU) | **FuguMT** (対英) / **M2M-100** | CTranslate2 INT8 |
-| **英語** (`en`) | 🇺🇸 | **Parakeet TDT 0.6B v3** | sherpa-onnx (CPU) / OpenVINO (NPU) | **M2M-100** (多言語相互翻訳) | CTranslate2 INT8 |
-| **中国語** (`zh`) | 🇨🇳 | **Moonshine Streaming Tiny Zh** | onnxruntime (CPU INT8) | **M2M-100** (多言語相互翻訳) | CTranslate2 INT8 |
-| **韓国語** (`ko`) | 🇰🇷 | **NVIDIA Nemotron 3.5 ASR Streaming 0.6B** *(※1)* | sherpa-onnx (CPU INT8) | **M2M-100** (多言語相互翻訳) | CTranslate2 INT8 |
-| **フランス語** (`fr`) | 🇫🇷 | **Parakeet TDT 0.6B v3** (欧州25言語版) | sherpa-onnx (CPU) / OpenVINO (NPU) | **M2M-100** (多言語相互翻訳) | CTranslate2 INT8 |
-| **ドイツ語** (`de`) | 🇩🇪 | **Parakeet TDT 0.6B v3** (欧州25言語版) | sherpa-onnx (CPU) / OpenVINO (NPU) | **M2M-100** (多言語相互翻訳) | CTranslate2 INT8 |
-| **スペイン語** (`es`) | 🇪🇸 | **Parakeet TDT 0.6B v3** (欧州25言語版) | sherpa-onnx (CPU) / OpenVINO (NPU) | **M2M-100** (多言語相互翻訳) | CTranslate2 INT8 |
+| **日本語** (`ja`) | 🇯🇵 | **ReazonSpeech Zipformer** (+ SudachiPy 後処理) | sherpa-onnx (CPU) / OpenVINO (NPU) | **FuguMT** (対英) / **SMaLL-100** | CTranslate2 INT8 |
+| **英語** (`en`) | 🇺🇸 | **Parakeet TDT 0.6B v3** | sherpa-onnx (CPU) / OpenVINO (NPU) | **SMaLL-100** (多言語相互翻訳) | CTranslate2 INT8 |
+| **中国語** (`zh`) | 🇨🇳 | **Moonshine Streaming Tiny Zh** | onnxruntime (CPU INT8) | **SMaLL-100** (多言語相互翻訳) | CTranslate2 INT8 |
+| **韓国語** (`ko`) | 🇰🇷 | **NVIDIA Nemotron 3.5 ASR Streaming 0.6B** *(※1)* | sherpa-onnx (CPU INT8) | **SMaLL-100** (多言語相互翻訳) | CTranslate2 INT8 |
+| **フランス語** (`fr`) | 🇫🇷 | **Parakeet TDT 0.6B v3** (欧州25言語版) | sherpa-onnx (CPU) / OpenVINO (NPU) | **SMaLL-100** (多言語相互翻訳) | CTranslate2 INT8 |
+| **ドイツ語** (`de`) | 🇩🇪 | **Parakeet TDT 0.6B v3** (欧州25言語版) | sherpa-onnx (CPU) / OpenVINO (NPU) | **SMaLL-100** (多言語相互翻訳) | CTranslate2 INT8 |
+| **スペイン語** (`es`) | 🇪🇸 | **Parakeet TDT 0.6B v3** (欧州25言語版) | sherpa-onnx (CPU) / OpenVINO (NPU) | **SMaLL-100** (多言語相互翻訳) | CTranslate2 INT8 |
 
 > *(※1) 韓国語 ASR は、将来 **Moonshine Streaming KO（MIT License）** が公開されモデルディレクトリへ配置された場合、自動的に Moonshine へ優先切替できる互換構成を備えています。*
 
@@ -84,13 +84,13 @@ ReazonSpeech Zipformer   Parakeet TDT 0.6B v3   Moonshine Streaming   Nemotron 3
 
 入力言語から出力言語へのテキスト変換は、**CTranslate2 (高速 C++ Transformer ランタイム)** 上で INT8 量子化モデルが担当します。
 
-### ① Meta M2M-100 (418M INT8)
+### ① SMaLL-100 (330M INT8)
 - **担当言語**: 100 言語の任意のペア（`en -> ja`, `zh -> ja`, `ko -> ja`, `fr -> ja`, `de -> ja`, `es -> ja`, `ja -> zh`, `ja -> ko` 等）
-- **推論エンジン**: `CTranslate2` (CPU INT8, `beam_size=1`)
+- **推論エンジン**: `CTranslate2` (CPU INT8, `beam_size=3`)
 - **ライセンス**: MIT License（商用利用可）
-- **サイズ**: 約 480 MB
+- **サイズ**: 約 328 MB
 - **特徴**:
-  - 多言語の語彙・重みを内包しており、追加ダウンロードなしで選択言語間の双方向翻訳を行います。
+  - M2M-100 12B から知識蒸留された軽量・高速多言語モデルで、追加ダウンロードなしで選択言語間の双方向翻訳を行います。
   - 1つの発言に対し、選択されている残り全言語（最大4言語）へ `translate_batch` により並行翻訳出力します。
 
 ### ② FuguMT (ja -> en 特化)

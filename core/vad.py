@@ -49,13 +49,17 @@ class SileroVAD:
         self._neg_threshold = max(0.20, threshold - 0.15)
         self._triggered = False
 
-        # Auto-detect input names (Silero VAD v4 uses 'x', v5 uses 'input', with or without 'sr')
-        model_input_names = [inp.name for inp in self.session.get_inputs()]
-        self._audio_input_name = "x" if "x" in model_input_names else "input"
-        self._needs_sr = "sr" in model_input_names
+        # Auto-detect input names/shapes (Silero v4 uses 'x' + 'h'/'c', v5/v6 uses 'input' + 'state' + 64-sample context)
+        self._input_meta = {inp.name: inp for inp in self.session.get_inputs()}
+        self._audio_input_name = "x" if "x" in self._input_meta else "input"
+        self._needs_sr = "sr" in self._input_meta
+        self._use_state_api = "state" in self._input_meta
+        self._sr_is_scalar = bool(self._needs_sr and not self._input_meta["sr"].shape)
         self.reset()
 
     def reset(self):
+        self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self._context = np.zeros((1, 64), dtype=np.float32)
         self._h = np.zeros((2, 1, 64), dtype=np.float32)
         self._c = np.zeros((2, 1, 64), dtype=np.float32)
         self._triggered = False
@@ -65,21 +69,38 @@ class SileroVAD:
         if len(chunk_512) != 512:
             return False
 
-        x = chunk_512.reshape(1, -1).astype(np.float32)
-
-        inputs = {
-            self._audio_input_name: x,
-            "h": self._h,
-            "c": self._c,
-        }
-        if self._needs_sr:
-            inputs["sr"] = np.array([sample_rate], dtype=np.int64)
-
         try:
+            if self._use_state_api:
+                x_chunk = chunk_512.reshape(1, 512).astype(np.float32)
+                x = np.concatenate([self._context, x_chunk], axis=1)
+                self._context = x[:, -64:]
+                inputs = {
+                    self._audio_input_name: x,
+                    "state": self._state,
+                }
+            else:
+                x = chunk_512.reshape(1, -1).astype(np.float32)
+                inputs = {
+                    self._audio_input_name: x,
+                    "h": self._h,
+                    "c": self._c,
+                }
+
+            if self._needs_sr:
+                inputs["sr"] = (
+                    np.array(sample_rate, dtype=np.int64)
+                    if self._sr_is_scalar
+                    else np.array([sample_rate], dtype=np.int64)
+                )
+
             outputs = self.session.run(None, inputs)
-            out, h, c = outputs[0], outputs[1], outputs[2]
-            self._h = h
-            self._c = c
+            out = outputs[0]
+            if self._use_state_api:
+                if len(outputs) > 1:
+                    self._state = outputs[1]
+            else:
+                self._h, self._c = outputs[1], outputs[2]
+
             prob = float(out.flatten()[0])
             if prob >= self.threshold:
                 self._triggered = True

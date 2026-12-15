@@ -78,13 +78,13 @@
 * **商用利用**: 許諾（Permitted）
 * **著作権表示**: Copyright (c) Third Intelligence / Modified by DeNA Co., Ltd. / Community ONNX conversion by oboroge0 & mikasa0231.
 
-### ⑤ Meta M2M-100 (100言語相互翻訳) & CTranslate2 変換モデル
-* **原モデル提供元**: Meta AI / Facebook AI Research ([M2M-100](https://github.com/facebookresearch/fairseq/tree/main/examples/m2m_100))
-* **CTranslate2 量子化モデル提供元**: [mojicast/mojicast-m2m100-ct2](https://huggingface.co/mojicast/mojicast-m2m100-ct2)
-* **モデル名**: `mojicast-m2m100-ct2` (418M INT8)
+### ⑤ SMaLL-100 (100言語相互翻訳・M2M-100 知識蒸留) & CTranslate2 変換モデル
+* **原モデル提供元**: Alireza Mohammadshahi / Idiap Research Institute & EPFL ([alirezamsh/small100](https://huggingface.co/alirezamsh/small100))
+* **CTranslate2 量子化モデル提供元**: [solavr/small100-ctranslate2-int8](https://huggingface.co/solavr/small100-ctranslate2-int8)
+* **モデル名**: `small100-ct2-int8` (330M INT8)
 * **ライセンス**: MIT License
 * **商用利用**: 許諾（Permitted）
-* **著作権表示**: Copyright (c) Meta Platforms, Inc. and affiliates.
+* **著作権表示**: Copyright (c) 2022 Alireza Mohammadshahi (SMaLL-100) / Copyright (c) Meta Platforms, Inc. and affiliates (M2M-100 基盤).
 
 ### ⑥ FuguMT (日本語-英語 機械翻訳) & CTranslate2 変換モデル
 * **原モデル提供元**: Takuya Shibata (staka) / Staircase ([FuguMT](https://github.com/staka/fugumt))
@@ -96,7 +96,7 @@
 
 ### ⑦ Silero VAD (音声区間検出)
 * **提供元**: Silero Team ([silero-vad](https://github.com/snakers4/silero-vad))
-* **モデル名**: `silero_vad.onnx`
+* **モデル名**: `silero_vad.onnx` (`v6.3 / silero_vad_16k_op15.onnx`)
 * **ライセンス**: MIT License
 * **商用利用**: 許諾（Permitted）
 * **著作権表示**: Copyright (c) 2021 Silero Team
